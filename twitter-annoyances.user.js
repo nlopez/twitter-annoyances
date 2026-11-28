@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.5
+// @version      0.1.6
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -275,6 +275,37 @@
   // runs at document-start, and `run(root)` runs on load and on every DOM
   // mutation batch.
   const fixes = [
+    {
+      // A small pill at the top of the page showing that the script loaded,
+      // its version and the userscript manager. Taps pass through it.
+      name: 'version-badge',
+      run() {
+        if (document.getElementById('ta-version-badge')) return;
+        const info =
+          (typeof GM_info === 'object' && GM_info) || (typeof GM === 'object' && GM.info) || undefined;
+        const badge = document.createElement('div');
+        badge.id = 'ta-version-badge';
+        badge.textContent = `twitter-annoyances ${info?.script?.version ?? '?'}${
+          info?.scriptHandler ? ` · ${info.scriptHandler}` : ''
+        }`;
+        document.body.appendChild(badge);
+      },
+      css: `
+        #ta-version-badge {
+          position: fixed;
+          top: calc(env(safe-area-inset-top) + 2px);
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 2147483647;
+          pointer-events: none;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgb(29 155 240 / 0.85);
+          color: #fff;
+          font: 10px/1.4 -apple-system, system-ui, sans-serif;
+          white-space: nowrap;
+        }`,
+    },
     {
       // Every ancestor of the search form hides its children that don't
       // contain the form, leaving only the search box in the sidebar.

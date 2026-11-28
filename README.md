@@ -60,6 +60,17 @@ GitHub caches the raw script for 5 minutes and Violentmonkey checks for updates 
 
 Each save is reinstalled and x.com reloads. See [Violentmonkey's guide](https://violentmonkey.github.io/posts/how-to-edit-scripts-with-your-favorite-editor/).
 
+### Live reload on iOS home screen web apps
+
+Safari extensions don't run in home screen web apps, so the homelab's x.com proxy (`kubernetes/apps/x-connector` in nlopez/homelab) injects the script into x.com pages instead. It fetches the script from GitHub and caches it, so a push takes up to about 10 minutes to reach the phone. To test local edits sooner, push the file straight into the proxy:
+
+```sh
+node dev/proxy-sync.mjs          # push now and on every save
+node dev/proxy-sync.mjs --stop   # remove the local copy, so the proxy uses GitHub again
+```
+
+Each save reaches the phone at its next page load; the badge shows the version that loaded. It uses the current kubectl context, and every device the proxy serves gets the local copy until `--stop` or a pod restart.
+
 ### Firefox content mode
 
 On Firefox, logged-in x.com's CSP blocks page injection, so Violentmonkey runs the script as an isolated content script (`@inject-into auto`). Chromium injects into the page. Code that patches x.com's own objects must work in both: use the `pageWindow`, `toPage`, `pageObject` and `firePopstate` helpers at the top of the script, and call x.com's functions with `Reflect.apply`. Test those changes in Firefox, since Playwright can't reproduce content mode.

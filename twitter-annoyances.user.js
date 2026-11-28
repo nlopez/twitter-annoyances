@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.10
+// @version      0.1.12
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -39,6 +39,10 @@
     init.state = pageWindow.history.state;
     pageWindow.dispatchEvent(new pageWindow.PopStateEvent('popstate', init));
   };
+
+  // The current profile Media tab's items, in grid order (see
+  // swipe-through-profile-media).
+  const profileMedia = { key: '', hrefs: [] };
 
   // Navigate inside x.com's single-page app without a full reload.
   const spaNavigate = (path) => {
@@ -717,6 +721,119 @@
             if (resync) setTimeout(firePopstate);
             return result;
           });
+        }
+      },
+    },
+    {
+      // Swiping in the media viewer opened from a profile's Media tab moves
+      // through that tab's items, not just the photos of one post. The viewer
+      // replaces the grid (in the narrow layout), so the grid's order is
+      // recorded while it's on screen. Each step replaces the history entry,
+      // so closing the viewer still returns to the grid.
+      name: 'swipe-through-profile-media',
+      init() {
+        const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/\d+$/;
+        let start = null;
+        addEventListener('touchstart', (e) => {
+          start =
+            e.touches.length === 1 && VIEWER.test(location.pathname) && (visualViewport?.scale ?? 1) <= 1
+              ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp }
+              : null;
+        }, { passive: true, capture: true });
+        addEventListener('touchmove', (e) => {
+          if (e.touches.length > 1) start = null; // pinch zoom
+        }, { passive: true, capture: true });
+        addEventListener('touchend', (e) => {
+          if (!start) return;
+          const dx = e.changedTouches[0].clientX - start.x;
+          const dy = e.changedTouches[0].clientY - start.y;
+          const quick = e.timeStamp - start.t < 800;
+          start = null;
+          if (!quick || Math.abs(dx) < 60 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+          const path = location.pathname;
+          const id = path.match(VIEWER)?.[1];
+          const items = profileMedia.hrefs;
+          // The post's first or last item, so a multi-photo post is crossed
+          // in one step once its own swiping runs out.
+          const forward = dx < 0;
+          const at = forward
+            ? items.findLastIndex((h) => h.match(VIEWER)?.[1] === id)
+            : items.findIndex((h) => h.match(VIEWER)?.[1] === id);
+          if (at < 0) return;
+          const next = items[at + (forward ? 1 : -1)];
+          // Past the last loaded item, load more of the grid first.
+          if (!next && !(forward && at === items.length - 1)) return;
+          // Leave swipes inside a multi-photo post to x.com: only step when
+          // its own swipe didn't change the URL.
+          setTimeout(() => {
+            if (location.pathname !== path || loading) return;
+            if (next) go(next);
+            else loadMoreThen(path, at);
+          }, 350);
+        }, { passive: true, capture: true });
+
+        const go = (href) => {
+          history.replaceState({}, '', href);
+          firePopstate();
+        };
+
+        // The narrow layout unmounts the grid behind the viewer, so briefly
+        // return to it under a cover, scroll it to the bottom until x.com
+        // loads more items, then open the next one. If nothing more loads
+        // (the end of the media), go back to where the swipe started.
+        let loading = false;
+        const loadMoreThen = async (from, at) => {
+          loading = true;
+          const cover = document.createElement('div');
+          cover.id = 'ta-media-loading';
+          cover.textContent = '…';
+          document.body.append(cover);
+          const known = profileMedia.hrefs.length;
+          try {
+            go(profileMedia.key);
+            for (let waited = 0; waited < 8000 && profileMedia.hrefs.length === known; waited += 300) {
+              scrollTo(0, document.documentElement.scrollHeight);
+              await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+            go(profileMedia.hrefs[at + 1] ?? from);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          } finally {
+            cover.remove();
+            loading = false;
+          }
+        };
+      },
+      css: `
+        #ta-media-loading {
+          position: fixed;
+          inset: 0;
+          z-index: 2147483647;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: #000;
+          color: rgb(113 118 123);
+          font: 24px/1 -apple-system, system-ui, sans-serif;
+        }`,
+      run() {
+        if (!/^\/[^/]+\/media$/.test(location.pathname)) return;
+        const key = location.pathname + location.search;
+        if (profileMedia.key !== key) Object.assign(profileMedia, { key, hrefs: [] });
+        // The grid only renders what's near the screen, so merge what's in
+        // the DOM into the list kept so far, in grid order.
+        const { hrefs } = profileMedia;
+        const onScreen = [...document.querySelectorAll('[data-testid="primaryColumn"] a[href*="/status/"]')]
+          .map((a) => a.getAttribute('href'))
+          .filter((href) => /\/status\/\d+\/(?:photo|video)\/\d+$/.test(href));
+        // New items go just after the known item before them; ones above
+        // every known item go just before the first; and with no known item
+        // on screen at all (a jump down the grid), at the end.
+        const firstKnown = onScreen.findIndex((href) => hrefs.includes(href));
+        let after = firstKnown < 0 ? hrefs.length - 1 : hrefs.indexOf(onScreen[firstKnown]) - 1;
+        for (const href of onScreen) {
+          const i = hrefs.indexOf(href);
+          if (i >= 0) after = i;
+          else hrefs.splice(++after, 0, href);
         }
       },
     },

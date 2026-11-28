@@ -45,6 +45,7 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 ### Behavior
 
 - Opens a profile's Media tab on Photos instead of Videos.
+- In the media viewer opened from a profile's Media tab, swiping left or right moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded.
 - Adds the rate-limit reset time to "Something went wrong" errors.
 - Strips share tracking params from copied and shared links, and from the address bar when you open one.
 

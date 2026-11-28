@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.9
+// @version      0.1.10
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -144,6 +144,8 @@
   // Left-nav items to move into the "More" menu, as selectors within the
   // left column's header. X Money sits in the header but outside the nav.
   const NAV_COLUMN = 'header[role="banner"]';
+  // Present only in the labeled (wide) nav, relative to NAV_COLUMN.
+  const WIDE_NAV_LABEL = 'nav[role="navigation"] > a[data-testid="AppTabBar_Profile_Link"] div[dir]';
   const MOVED_TO_MENU = [
     { key: 'explore', selector: 'a[href="/explore"]' },
     { key: 'chat', selector: 'a[href="/i/chat"]' },
@@ -292,45 +294,65 @@
   // mutation batch.
   const fixes = [
     {
-      // A small pill showing that the script loaded, its version and the
-      // userscript manager: top left, or bottom center in the narrow (mobile)
-      // layout, whose top bar is crowded. Taps pass through it.
+      // A quiet "twitter-annoyances <version>" label beside the X logo, so it
+      // scrolls away with the header: left of the centered logo in the narrow
+      // (mobile) top bar, right of it in the left nav. The icon-only nav has
+      // no room for the name, so it shows the version under the logo.
       name: 'version-badge',
       run() {
-        if (document.getElementById('ta-version-badge')) return;
-        const info =
-          (typeof GM_info === 'object' && GM_info) || (typeof GM === 'object' && GM.info) || undefined;
-        // Injected as a plain <script> (e.g. by a proxy), there is no GM_info,
-        // but the tag's text still holds the metadata block.
-        const version = info?.script?.version ?? scriptTagVersion ?? '?';
-        const badge = document.createElement('div');
-        badge.id = 'ta-version-badge';
-        badge.textContent = `twitter-annoyances ${version}${
-          info?.scriptHandler ? ` · ${info.scriptHandler}` : ''
-        }`;
-        document.body.appendChild(badge);
+        const host =
+          document.querySelector('[data-testid="TopNavBar"]') ??
+          document.querySelector(`${NAV_COLUMN} h1:has(> a[href="/home"])`);
+        if (!host) return;
+        let badge = document.getElementById('ta-version-badge');
+        if (badge?.parentElement === host) return;
+        if (!badge) {
+          const info =
+            (typeof GM_info === 'object' && GM_info) || (typeof GM === 'object' && GM.info) || undefined;
+          // Injected as a plain <script> (e.g. by a proxy), there is no GM_info,
+          // but the tag's text still holds the metadata block.
+          const version = info?.script?.version ?? scriptTagVersion ?? '?';
+          badge = document.createElement('div');
+          badge.id = 'ta-version-badge';
+          badge.setAttribute('aria-hidden', 'true');
+          const name = document.createElement('span');
+          name.className = 'ta-version-name';
+          name.textContent = 'twitter-annoyances ';
+          badge.append(name, version);
+        }
+        host.append(badge);
       },
       css: `
         #ta-version-badge {
-          position: fixed;
-          top: 2px;
-          left: 2px;
-          z-index: 2147483647;
+          position: absolute;
           pointer-events: none;
-          padding: 1px 6px;
-          border-radius: 999px;
-          background: rgb(29 155 240 / 0.85);
-          color: #fff;
-          font: 10px/1.4 -apple-system, system-ui, sans-serif;
+          color: rgb(113 118 123);
+          font: 10px/1 -apple-system, system-ui, sans-serif;
           white-space: nowrap;
         }
-        /* BottomBar exists in both layouts; only the narrow one has tabs in it. */
-        body:has([data-testid="BottomBar"] a[href="/home"]) #ta-version-badge {
-          top: auto;
-          /* In the home indicator strip below the tabs, where there is one. */
-          bottom: max(2px, calc(env(safe-area-inset-bottom) - 18px));
+        /* Left of the centered logo, in the avatar-and-logo row. */
+        [data-testid="TopNavBar"] > #ta-version-badge {
+          top: 25px;
+          right: calc(50% + 20px);
+          transform: translateY(-50%);
+        }
+        ${NAV_COLUMN} h1:has(> #ta-version-badge) {
+          position: relative;
+        }
+        ${NAV_COLUMN} h1 > #ta-version-badge {
+          top: 50%;
+          left: 56px;
+          transform: translateY(-50%);
+        }
+        /* Icon-only nav: its links have no label element. NAV starts with
+           "header", which can't match inside the header's own :has(). */
+        ${NAV_COLUMN}:not(:has(${WIDE_NAV_LABEL})) h1 > #ta-version-badge {
+          top: calc(100% - 4px);
           left: 50%;
           transform: translateX(-50%);
+        }
+        ${NAV_COLUMN}:not(:has(${WIDE_NAV_LABEL})) .ta-version-name {
+          display: none;
         }`,
     },
     {

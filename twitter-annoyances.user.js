@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.8
+// @version      0.1.9
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -292,8 +292,9 @@
   // mutation batch.
   const fixes = [
     {
-      // A small pill at the top of the page showing that the script loaded,
-      // its version and the userscript manager. Taps pass through it.
+      // A small pill showing that the script loaded, its version and the
+      // userscript manager: top left, or bottom center in the narrow (mobile)
+      // layout, whose top bar is crowded. Taps pass through it.
       name: 'version-badge',
       run() {
         if (document.getElementById('ta-version-badge')) return;
@@ -312,9 +313,8 @@
       css: `
         #ta-version-badge {
           position: fixed;
-          top: calc(env(safe-area-inset-top) + 2px);
-          left: 50%;
-          transform: translateX(-50%);
+          top: 2px;
+          left: 2px;
           z-index: 2147483647;
           pointer-events: none;
           padding: 1px 6px;
@@ -323,6 +323,14 @@
           color: #fff;
           font: 10px/1.4 -apple-system, system-ui, sans-serif;
           white-space: nowrap;
+        }
+        /* BottomBar exists in both layouts; only the narrow one has tabs in it. */
+        body:has([data-testid="BottomBar"] a[href="/home"]) #ta-version-badge {
+          top: auto;
+          /* In the home indicator strip below the tabs, where there is one. */
+          bottom: max(2px, calc(env(safe-area-inset-bottom) - 18px));
+          left: 50%;
+          transform: translateX(-50%);
         }`,
     },
     {

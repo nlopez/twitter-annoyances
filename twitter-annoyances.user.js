@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.7
+// @version      0.1.8
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -147,19 +147,24 @@
   const MOVED_TO_MENU = [
     { key: 'explore', selector: 'a[href="/explore"]' },
     { key: 'chat', selector: 'a[href="/i/chat"]' },
-    { key: 'calls', selector: 'a[href="/i/calls"]' },
-    { key: 'grok', selector: 'a[href="/i/grok"]' },
     // X Money is matched by icon; its label is localized.
     { key: 'money', selector: MONEY_BUTTON },
   ];
 
+  // Links hidden from the left nav, the "More" menu and the narrow layout's
+  // drawer and tab bar, instead of being moved.
+  const HIDDEN_MENU_LINKS = [
+    'a[href="/i/calls"]',
+    'a[href="/i/grok"]',
+    'a[href^="/i/premium"]',
+    'a[href="/i/verified-orgs-signup"]',
+    'a[href^="https://ads.x.com/"]',
+  ].join(', ');
+
   // The narrow layout's drawer (opened from the avatar) and the bottom tab
   // bar links that move into it. X Money is hidden everywhere already.
   const MOBILE_DRAWER = '[role="dialog"]:has(a[data-testid="settings"])';
-  const MOBILE_MOVED = [
-    { key: 'grok', href: '/i/grok' },
-    { key: 'chat', href: '/i/chat' },
-  ];
+  const MOBILE_MOVED = [{ key: 'chat', href: '/i/chat' }];
 
   // Some localized labels only exist on particular pages (e.g. "Settings and
   // privacy" while the More menu is open), so remember them for nav items.
@@ -435,9 +440,10 @@
     },
     {
       // Narrow (mobile) layout: a bottom tab bar plus a drawer opened from the
-      // avatar, instead of the left nav and its "More" menu. Grok and Chat
-      // leave the tab bar for the drawer, and Likes joins the drawer after
-      // History. Search stays in the tab bar, since it is the only search box.
+      // avatar, instead of the left nav and its "More" menu. Chat leaves the
+      // tab bar for the drawer, and Likes joins the drawer after History.
+      // Search stays in the tab bar, since it is the only search box. The
+      // drawer's Calls item is hidden but kept as the template for new items.
       name: 'mobile-nav',
       css: `
         [data-testid="BottomBar"] :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')}) {
@@ -481,6 +487,47 @@
         });
         (list.querySelector('a[href="/i/history"]')?.parentElement ?? moved.at(-1) ?? calls).after(likes);
       },
+    },
+    {
+      // Narrow layout's bottom tab bar: add a Likes tab and order the tabs
+      // Home, Notifications, Likes, Search. The tabs are the flex row's direct
+      // children, so CSS order moves them without touching x.com's DOM order.
+      name: 'mobile-tab-bar',
+      css: `
+        [data-testid="BottomBar"] nav > a[href="/home"] { order: 1; }
+        [data-testid="BottomBar"] nav > a[href="/notifications"] { order: 2; }
+        [data-testid="BottomBar"] nav > a[data-testid="ta-tab-likes"] { order: 3; }
+        [data-testid="BottomBar"] nav > a[href="/explore"] { order: 4; }`,
+      run() {
+        const search = document.querySelector('[data-testid="BottomBar"] nav > a[href="/explore"]');
+        if (!search) return;
+        let tab = search.parentElement.querySelector('[data-testid="ta-tab-likes"]');
+        if (!tab) {
+          // Built from Search, which never carries an unread badge.
+          tab = search.cloneNode(true);
+          tab.setAttribute('href', '/i/history/likes');
+          tab.setAttribute('aria-label', learnedLabel('likes', 'Likes'));
+          tab.dataset.testid = 'ta-tab-likes';
+          onPlainClick(tab, () => spaNavigate('/i/history/likes'));
+          search.after(tab);
+        }
+        // Filled while on the Likes page, like the native tabs' active icons.
+        const path = location.pathname === '/i/history/likes' ? HEART_FILLED_PATH : HEART_PATH;
+        const g = tab.querySelector('svg > g');
+        if (g.firstElementChild?.getAttribute('d') !== path) g.innerHTML = `<path d="${path}"></path>`;
+      },
+    },
+    {
+      // Calls, Grok, Premium, Business and Ads: gone from every menu, matched
+      // by link since their labels are localized. Menu and drawer links sit
+      // in their own wrappers, which are hidden with them.
+      name: 'hide-menu-items',
+      css: `
+        ${NAV_COLUMN} :is(${HIDDEN_MENU_LINKS}),
+        [data-testid="BottomBar"] :is(${HIDDEN_MENU_LINKS}),
+        :is([data-testid="Dropdown"], ${MOBILE_DRAWER}) div:has(> :is(${HIDDEN_MENU_LINKS})) {
+          display: none !important;
+        }`,
     },
     {
       // Matched by icon, since the button's label is localized. The same icon

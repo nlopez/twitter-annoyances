@@ -26,11 +26,12 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 
 ### Navigation
 
-- Moves Explore, Chat, Calls, Grok and X Money out of the sidebar into the **More** menu.
+- Moves Explore, Chat and X Money out of the sidebar into the **More** menu.
+- Hides Calls, Grok, Premium, Business and Ads from the sidebar, the **More** menu and the mobile drawer.
 - Adds **Settings and privacy** to the sidebar.
 - Adds a heart link to your likes, which fills in while you're on that page.
 - Shows only the search box in the right sidebar.
-- On narrow (mobile) layouts, moves Grok and Chat from the bottom tab bar into the drawer opened from your avatar, and adds Likes to the drawer.
+- On narrow (mobile) layouts, moves Chat from the bottom tab bar into the drawer opened from your avatar, adds Likes to the drawer, and orders the tab bar Home, Notifications, Likes, Search.
 
 ### Grok, ads and upsells
 

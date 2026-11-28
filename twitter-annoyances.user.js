@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.6
+// @version      0.1.7
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -15,6 +15,9 @@
 
 (() => {
   'use strict';
+
+  // Only readable while the script first runs.
+  const scriptTagVersion = document.currentScript?.textContent.match(/@version\s+(\S+)/)?.[1];
 
   // On Firefox, x.com's CSP blocks page injection, so Violentmonkey runs this
   // in an isolated content script. There, x.com's own objects are reached
@@ -150,6 +153,14 @@
     { key: 'money', selector: MONEY_BUTTON },
   ];
 
+  // The narrow layout's drawer (opened from the avatar) and the bottom tab
+  // bar links that move into it. X Money is hidden everywhere already.
+  const MOBILE_DRAWER = '[role="dialog"]:has(a[data-testid="settings"])';
+  const MOBILE_MOVED = [
+    { key: 'grok', href: '/i/grok' },
+    { key: 'chat', href: '/i/chat' },
+  ];
+
   // Some localized labels only exist on particular pages (e.g. "Settings and
   // privacy" while the More menu is open), so remember them for nav items.
   const storage = {
@@ -283,9 +294,12 @@
         if (document.getElementById('ta-version-badge')) return;
         const info =
           (typeof GM_info === 'object' && GM_info) || (typeof GM === 'object' && GM.info) || undefined;
+        // Injected as a plain <script> (e.g. by a proxy), there is no GM_info,
+        // but the tag's text still holds the metadata block.
+        const version = info?.script?.version ?? scriptTagVersion ?? '?';
         const badge = document.createElement('div');
         badge.id = 'ta-version-badge';
-        badge.textContent = `twitter-annoyances ${info?.script?.version ?? '?'}${
+        badge.textContent = `twitter-annoyances ${version}${
           info?.scriptHandler ? ` · ${info.scriptHandler}` : ''
         }`;
         document.body.appendChild(badge);
@@ -420,15 +434,64 @@
       },
     },
     {
+      // Narrow (mobile) layout: a bottom tab bar plus a drawer opened from the
+      // avatar, instead of the left nav and its "More" menu. Grok and Chat
+      // leave the tab bar for the drawer, and Likes joins the drawer after
+      // History. Search stays in the tab bar, since it is the only search box.
+      name: 'mobile-nav',
+      css: `
+        [data-testid="BottomBar"] :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')}) {
+          display: none !important;
+        }`,
+      run() {
+        // Each drawer link sits in its own wrapper inside the list.
+        const calls = document.querySelector(`${MOBILE_DRAWER} a[href="/i/calls"]`)?.parentElement;
+        const list = calls?.parentElement;
+        if (!list || list.querySelector('[data-ta-drawer]')) return;
+        const drawerItem = ({ key, href, label, svgFrom, iconPath }) => {
+          const item = calls.cloneNode(true);
+          const a = item.querySelector('a');
+          a.setAttribute('href', href);
+          a.dataset.testid = `ta-drawer-${key}`;
+          a.dataset.taDrawer = '';
+          a.querySelector('span').textContent = label;
+          const svg = a.querySelector('svg');
+          if (svgFrom) {
+            svg.setAttribute('viewBox', svgFrom.getAttribute('viewBox'));
+            svg.replaceChildren(...[...svgFrom.childNodes].map((n) => n.cloneNode(true)));
+          } else {
+            svg.querySelector('g').innerHTML = `<path d="${iconPath}"></path>`;
+          }
+          // Navigating closes the drawer.
+          onPlainClick(a, () => spaNavigate(href));
+          return item;
+        };
+        const moved = MOBILE_MOVED.flatMap(({ key, href }) => {
+          const tab = document.querySelector(`[data-testid="BottomBar"] a[href="${href}"]`);
+          if (!tab) return [];
+          const label = tab.getAttribute('aria-label')?.trim() || tab.textContent.trim() || key;
+          return [drawerItem({ key, href, label, svgFrom: tab.querySelector('svg') })];
+        });
+        calls.after(...moved);
+        const likes = drawerItem({
+          key: 'likes',
+          href: '/i/history/likes',
+          label: learnedLabel('likes', 'Likes'),
+          iconPath: HEART_PATH,
+        });
+        (list.querySelector('a[href="/i/history"]')?.parentElement ?? moved.at(-1) ?? calls).after(likes);
+      },
+    },
+    {
       // Matched by icon, since the button's label is localized. The same icon
       // also marks "Translated from …" lines, which aren't buttons.
       // Also covers other Grok-icon buttons such as "Profile Summary" in the
-      // profile header and hover card, and links into Grok such as the
-      // "Edit image" overlay on hovered photos.
+      // profile header, hover card and (in the narrow layout) top bar, and
+      // links into Grok such as the "Edit image" overlay on hovered photos.
       name: 'hide-grok-buttons',
       css: `
         :is(article[data-testid="tweet"], [data-testid="HoverCard"]) div:has(> button path[d^="${GROK_ICON_PATH_PREFIX}"]),
-        [data-testid="primaryColumn"] button:has(path[d^="${GROK_ICON_PATH_PREFIX}"]),
+        :is([data-testid="primaryColumn"], [data-testid="TopNavBar"]) button:has(path[d^="${GROK_ICON_PATH_PREFIX}"]),
         a[href^="/i/grok-redirect"] {
           display: none !important;
         }`,

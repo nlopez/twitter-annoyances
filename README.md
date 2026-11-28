@@ -30,6 +30,7 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 - Adds **Settings and privacy** to the sidebar.
 - Adds a heart link to your likes, which fills in while you're on that page.
 - Shows only the search box in the right sidebar.
+- On narrow (mobile) layouts, moves Grok and Chat from the bottom tab bar into the drawer opened from your avatar, and adds Likes to the drawer.
 
 ### Grok, ads and upsells
 

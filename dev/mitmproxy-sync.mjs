@@ -3,9 +3,9 @@
 // this copy on every page load instead of the GitHub one, so a save shows up on
 // the phone at the next reload.
 //
-//   node dev/proxy-sync.mjs           push now, then again on every save
-//   node dev/proxy-sync.mjs --once    push once and exit
-//   node dev/proxy-sync.mjs --stop    remove the copy, so the proxy uses GitHub again
+//   node dev/mitmproxy-sync.mjs           push now, then again on every save
+//   node dev/mitmproxy-sync.mjs --once    push once and exit
+//   node dev/mitmproxy-sync.mjs --stop    remove the copy, so the proxy uses GitHub again
 //
 // Uses the current kubectl context. The copy is lost when the pod restarts.
 

@@ -66,8 +66,8 @@ Each save is reinstalled and x.com reloads. See [Violentmonkey's guide](https://
 Safari extensions don't run in home screen web apps, so the homelab's x.com proxy (`kubernetes/apps/x-connector` in nlopez/homelab) injects the script into x.com pages instead. It fetches the script from GitHub and caches it, so a push takes up to about 10 minutes to reach the phone. To test local edits sooner, push the file straight into the proxy:
 
 ```sh
-node dev/proxy-sync.mjs          # push now and on every save
-node dev/proxy-sync.mjs --stop   # remove the local copy, so the proxy uses GitHub again
+node dev/mitmproxy-sync.mjs          # push now and on every save
+node dev/mitmproxy-sync.mjs --stop   # remove the local copy, so the proxy uses GitHub again
 ```
 
 Each save reaches the phone at its next page load; the badge shows the version that loaded. It uses the current kubectl context, and every device the proxy serves gets the local copy until `--stop` or a pod restart.

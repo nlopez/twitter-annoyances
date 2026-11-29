@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.30
+// @version      0.1.31
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1437,7 +1437,7 @@
                 : type === 'image/png'
                   ? withPngMeta(bytes, meta)
                   : type === 'video/mp4'
-                    ? withMp4Date(bytes, posted)
+                    ? withMp4Meta(bytes, meta)
                     : bytes;
             return new File([stamped], `${name}.${fileExt}`, { type, lastModified: posted.getTime() });
           }
@@ -1576,13 +1576,57 @@
           );
         };
 
+        // A QuickTime metadata box (moov/meta with "mdta" keys), the movie
+        // equivalent of the photos' XMP that Apple Photos reads: title,
+        // description (the caption) and comma-separated keywords.
+        const mp4MetaBox = ({ title, caption, keywords }) => {
+          const box = (type, ...body) => {
+            const out = concat(new Uint8Array(8), ...body);
+            new DataView(out.buffer).setUint32(0, out.length);
+            out.set(utf8(type), 4);
+            return out;
+          };
+          const u32 = (...values) => {
+            const out = new Uint8Array(values.length * 4);
+            values.forEach((v, i) => new DataView(out.buffer).setUint32(i * 4, v));
+            return out;
+          };
+          const items = [
+            ['com.apple.quicktime.title', title],
+            ['com.apple.quicktime.description', caption],
+            ['com.apple.quicktime.keywords', keywords.join(',')],
+          ];
+          return box(
+            'meta',
+            // version and flags, predefined, handler type, reserved, empty name
+            box('hdlr', u32(0, 0), utf8('mdta'), u32(0, 0, 0), new Uint8Array(1)),
+            box('keys', u32(0, items.length), ...items.map(([key]) => box('mdta', utf8(key)))),
+            box(
+              'ilst',
+              // Each item is a box typed by its key's 1-based index, holding a
+              // UTF-8 (type 1) value with no locale.
+              ...items.map(([, value], i) => {
+                const item = box('    ', box('data', u32(1, 0), utf8(value)));
+                new DataView(item.buffer).setUint32(4, i + 1);
+                return item;
+              }),
+            ),
+          );
+        };
+
         // Sets the creation and modification times (seconds since 1904, UTC)
-        // of an MP4's movie, track and media headers, in place.
-        const withMp4Date = (mp4, posted) => {
+        // of an MP4's movie, track and media headers, and adds its metadata
+        // box at the end of moov (unless it has one). Chunk offsets (stco,
+        // co64) past moov's end move by the box's size, for files that put
+        // moov before their media data.
+        const withMp4Meta = (mp4, meta) => {
           const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
-          const seconds = Math.floor(posted.getTime() / 1000) + 2082844800;
+          const seconds = Math.floor(meta.posted.getTime() / 1000) + 2082844800;
           const type = (p) => String.fromCharCode(mp4[p + 4], mp4[p + 5], mp4[p + 6], mp4[p + 7]);
-          const walk = (start, end) => {
+          let moov = null;
+          let hasMeta = false;
+          const chunkOffsets = [];
+          const walk = (start, end, parent) => {
             for (let p = start; p + 8 <= end; ) {
               let size = view.getUint32(p);
               let header = 8;
@@ -1592,7 +1636,9 @@
               } else if (size === 0) size = end - p;
               if (size < header || p + size > end) return;
               const box = type(p);
-              if (box === 'moov' || box === 'trak' || box === 'mdia') walk(p + header, p + size);
+              if (box === 'moov') moov ??= { at: p, size, header };
+              if (box === 'meta' && parent === 'moov') hasMeta = true;
+              if (['moov', 'trak', 'mdia', 'minf', 'stbl'].includes(box)) walk(p + header, p + size, box);
               else if (box === 'mvhd' || box === 'tkhd' || box === 'mdhd') {
                 const fields = p + header + 4; // after version and flags
                 if (mp4[p + header] === 1) {
@@ -1602,12 +1648,33 @@
                   view.setUint32(fields, seconds);
                   view.setUint32(fields + 4, seconds);
                 }
+              } else if (box === 'stco' || box === 'co64') {
+                chunkOffsets.push({ wide: box === 'co64', at: p + header + 8, count: view.getUint32(p + header + 4) });
               }
               p += size;
             }
           };
-          walk(0, mp4.length);
-          return mp4;
+          walk(0, mp4.length, null);
+          if (!moov || hasMeta) return mp4;
+          const added = mp4MetaBox(meta);
+          const moovEnd = moov.at + moov.size;
+          for (const { wide, at, count } of chunkOffsets) {
+            for (let i = 0; i < count; i++) {
+              if (wide) {
+                const offset = view.getBigUint64(at + i * 8);
+                if (offset >= moovEnd) view.setBigUint64(at + i * 8, offset + BigInt(added.length));
+              } else {
+                const offset = view.getUint32(at + i * 4);
+                if (offset >= moovEnd) {
+                  if (offset + added.length > 0xffffffff) return mp4;
+                  view.setUint32(at + i * 4, offset + added.length);
+                }
+              }
+            }
+          }
+          if (moov.header === 16) view.setBigUint64(moov.at + 8, BigInt(moov.size + added.length));
+          else view.setUint32(moov.at, moov.size + added.length);
+          return concat(mp4.subarray(0, moovEnd), added, mp4.subarray(moovEnd));
         };
 
         const setIcon = (button, path, state) => {

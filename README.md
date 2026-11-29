@@ -55,6 +55,15 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 
 ## Development
 
+### Version bumps
+
+A pre-commit hook rejects commits that change the userscript without raising its `@version`, so userscript managers pick up the update. It's a config-based hook (Git 2.54 or later); enable it once per clone:
+
+```sh
+git config set hook.require-version-bump.event pre-commit
+git config set hook.require-version-bump.command .githooks/require-version-bump
+```
+
 ### Live reload in Violentmonkey
 
 GitHub caches the raw script for 5 minutes and Violentmonkey checks for updates daily, so test local edits by tracking the file instead:

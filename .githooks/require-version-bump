@@ -1,0 +1,26 @@
+#!/bin/sh
+# Rejects a commit that changes the userscript without raising its @version,
+# so userscript managers pick up the update.
+set -eu
+
+file=twitter-annoyances.user.js
+
+git diff --cached --quiet -- "$file" && exit 0
+git rev-parse --verify --quiet HEAD >/dev/null || exit 0
+
+version_of() {
+  git show "$1:$file" 2>/dev/null | sed -n 's|^// @version[[:space:]]*||p' | head -n 1
+}
+old=$(version_of HEAD)
+new=$(version_of '')
+
+[ -z "$old" ] && exit 0
+if [ -z "$new" ]; then
+  echo "pre-commit: $file has no @version line." >&2
+  exit 1
+fi
+highest=$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)
+if [ "$new" = "$old" ] || [ "$highest" != "$new" ]; then
+  echo "pre-commit: $file changed but @version is $new (was $old). Raise it, e.g. to the next patch version." >&2
+  exit 1
+fi

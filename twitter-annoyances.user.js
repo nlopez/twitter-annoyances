@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.33
+// @version      0.1.34
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -48,6 +48,8 @@
     if (!mediaLists.has(key)) mediaLists.set(key, []);
     return mediaLists.get(key);
   };
+  // Lists that hold the whole Media tab: x.com has no more pages for them.
+  const completeLists = new WeakSet();
 
   // How many photos and videos each post in those lists has, and the link to
   // its last one, by post ID.
@@ -844,21 +846,35 @@
         // itself only renders tiles near the screen, so reading it leaves
         // gaps; it only fills in pages this script missed, below.) A first
         // page clears the cache and starts the list over.
+        // A page with no items or no Bottom cursor is the end of the media
+        // (x.com stops asking after either), which marks the list complete.
+        // Such a page may hold no items to name its account, so it goes to
+        // the list this timeline last added to (x.com pages through one grid
+        // at a time).
         const TIMELINES = { UserPhotoTimeline: 'photo', UserVideoTimeline: 'video' };
+        const lastListFor = {};
         graphqlListeners.push((op, json) => {
           if (!TIMELINES[op]) return;
           const instructions = json?.data?.user?.result?.timeline?.timeline?.instructions ?? [];
-          const hrefs = instructions
-            .flatMap((i) => [...(i.entries ?? []).flatMap((e) => e.content?.items ?? []), ...(i.moduleItems ?? [])])
-            .flatMap((it) => {
-              const r = it.item?.itemContent?.tweet_results?.result;
-              const path = pathOf((r?.tweet ?? r)?.legacy?.extended_entities?.media?.[0]?.expanded_url);
-              return path && /^\/[^/]+\/status\/\d+\/(?:photo|video)\/\d+$/.test(path) ? [path] : [];
-            });
-          if (!hrefs.length) return;
-          const list = mediaList(hrefs[0].split('/')[1], TIMELINES[op]);
-          if (instructions.some((i) => i.type === 'TimelineClearCache')) list.length = 0;
+          const items = instructions.flatMap((i) => [
+            ...(i.entries ?? []).flatMap((e) => e.content?.items ?? []),
+            ...(i.moduleItems ?? []),
+          ]);
+          const hrefs = items.flatMap((it) => {
+            const r = it.item?.itemContent?.tweet_results?.result;
+            const path = pathOf((r?.tweet ?? r)?.legacy?.extended_entities?.media?.[0]?.expanded_url);
+            return path && /^\/[^/]+\/status\/\d+\/(?:photo|video)\/\d+$/.test(path) ? [path] : [];
+          });
+          const list = hrefs.length ? mediaList(hrefs[0].split('/')[1], TIMELINES[op]) : lastListFor[op];
+          if (!list) return;
+          lastListFor[op] = list;
+          if (instructions.some((i) => i.type === 'TimelineClearCache')) {
+            list.length = 0;
+            completeLists.delete(list);
+          }
           for (const href of hrefs) if (!list.includes(href)) list.push(href);
+          const more = instructions.some((i) => (i.entries ?? []).some((e) => e.content?.cursorType === 'Bottom'));
+          if (!more || !items.length) completeLists.add(list);
         });
 
         const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/(\d+)$/;
@@ -921,8 +937,9 @@
           // Back into a multi-photo post lands on its last photo, as its own
           // carousel would.
           if (next && !forward) next = postLastMedia.get(next.match(VIEWER)?.[1]) ?? next;
-          // Past the last loaded item, load more of the grid first.
-          if (!next && !(forward && at === items.length - 1)) return null;
+          // Past the last loaded item, load more of the grid first, unless
+          // it's the Media tab's last item.
+          if (!next && !(forward && at === items.length - 1 && !completeLists.has(items))) return null;
           const slide = shownSlide();
           return slide && { path, at, next, forward, slide };
         };
@@ -1062,10 +1079,13 @@
             // page. Opening the next item then unmounts the grid, which stops
             // any further fetching.
             scrollTo(0, document.documentElement.scrollHeight - 2 * innerHeight);
-            for (let waited = 0; waited < 8000 && list.length === known; waited += 300) {
+            for (let waited = 0; waited < 8000 && list.length === known && !completeLists.has(list); waited += 300) {
               await wait(300);
               if (list.length === known) scrollBy(0, innerHeight / 2);
             }
+            // Nothing more after waiting: treat it as the end, so the next
+            // step stops here instead of trying again.
+            if (list.length === known) completeLists.add(list);
             return list[at + 1] ?? from;
           } finally {
             // The cover comes off when the next item slides in (advance).

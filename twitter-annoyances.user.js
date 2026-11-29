@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.19
+// @version      0.1.21
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -58,8 +58,9 @@
   // between items, so the progress line doesn't flicker in between.
   const profileMedia = { key: '', hrefs: [], busy: false };
 
-  // Called as (operation name, xhr) when one of x.com's own GraphQL requests
-  // finishes; explain-rate-limit-errors wraps XMLHttpRequest for them.
+  // Called as (operation name, parsed response) when one of x.com's own
+  // GraphQL requests succeeds; explain-rate-limit-errors wraps
+  // XMLHttpRequest for them.
   const graphqlListeners = [];
 
   // Profiles x.com has loaded, by lowercase handle: { mediaTweets, joined }.
@@ -759,27 +760,38 @@
       // item slides in, like the carousel's own transition.
       name: 'swipe-through-profile-media',
       init() {
+        // Each post's photo and video count, and its last one's link, from
+        // any GraphQL response that includes the post: the grid's timeline
+        // pages, and the post's details when the viewer opens it.
+        const pathOf = (url) => url?.replace(/^https?:\/\/[^/]+/, '');
+        graphqlListeners.push((op, json) => {
+          const visit = (node, depth) => {
+            if (!node || typeof node !== 'object' || depth > 40) return;
+            const media = node.legacy?.extended_entities?.media;
+            if (typeof node.rest_id === 'string' && Array.isArray(media)) {
+              postMediaCounts.set(node.rest_id, media.length);
+              const last = pathOf(media.at(-1)?.expanded_url);
+              if (last) postLastMedia.set(node.rest_id, last);
+            }
+            for (const value of Object.values(node)) visit(value, depth + 1);
+          };
+          visit(json, 0);
+        });
+
         // The grid's items, in order, from the timeline pages x.com loads for
         // it: one per post, linking to its first photo or video. (The grid
         // itself only renders tiles near the screen, so reading it leaves
-        // gaps.) A first page clears the cache and starts the list over.
+        // gaps; it only fills in pages this script missed, below.) A first
+        // page clears the cache and starts the list over.
         const TIMELINES = { UserPhotoTimeline: 'photo', UserVideoTimeline: 'video' };
-        graphqlListeners.push((op, xhr) => {
-          if (!TIMELINES[op] || xhr.status !== 200) return;
-          const json = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+        graphqlListeners.push((op, json) => {
+          if (!TIMELINES[op]) return;
           const instructions = json?.data?.user?.result?.timeline?.timeline?.instructions ?? [];
           const hrefs = instructions
             .flatMap((i) => [...(i.entries ?? []).flatMap((e) => e.content?.items ?? []), ...(i.moduleItems ?? [])])
             .flatMap((it) => {
               const r = it.item?.itemContent?.tweet_results?.result;
-              const tweet = r?.tweet ?? r;
-              const media = tweet?.legacy?.extended_entities?.media ?? [];
-              if (tweet?.rest_id) {
-                postMediaCounts.set(tweet.rest_id, media.length);
-                const last = media.at(-1)?.expanded_url?.replace(/^https?:\/\/[^/]+/, '');
-                if (last) postLastMedia.set(tweet.rest_id, last);
-              }
-              const path = media[0]?.expanded_url?.replace(/^https?:\/\/[^/]+/, '');
+              const path = pathOf((r?.tweet ?? r)?.legacy?.extended_entities?.media?.[0]?.expanded_url);
               return path && /^\/[^/]+\/status\/\d+\/(?:photo|video)\/\d+$/.test(path) ? [path] : [];
             });
           if (!hrefs.length) return;
@@ -813,7 +825,10 @@
           const [, id, index] = path.match(VIEWER) ?? [];
           if (!id || loading) return null;
           const n = Number(index);
-          const count = postMediaCounts.get(id) ?? 1;
+          // Not known yet (its details still loading): a carousel may have
+          // more photos, so leave forward swipes to it until it is.
+          const count =
+            postMediaCounts.get(id) ?? (document.querySelector('[aria-roledescription="carousel"]') ? Infinity : 1);
           if (forward ? n < count : n > 1) return null;
           const items = profileMedia.hrefs;
           // The post's first or last item, so a multi-photo post is crossed
@@ -889,8 +904,10 @@
           drag = null;
         }, { passive: true, capture: true });
 
-        const go = (href) => {
-          history.replaceState({}, '', href);
+        // Keeps x.com's history state, which in the wide layout records the
+        // page behind the viewer's modal, so closing it still returns there.
+        const go = (href, state = history.state) => {
+          history.replaceState(state, '', href);
           firePopstate();
         };
 
@@ -901,13 +918,15 @@
           try {
             place(slide, forward ? '-100vw' : '100vw', SLIDE_MS);
             await wait(SLIDE_MS);
+            // The viewer's history state, kept through a trip to the grid.
+            const viewerState = history.state;
             const target = next ?? (await loadMore(path, at));
             const media = (el) => {
               const m = el?.querySelector('img, video');
               return m && (m.currentSrc || m.src || m.poster);
             };
             const outgoing = media(slide);
-            go(target);
+            go(target, viewerState);
             let incoming;
             for (let waited = 0; waited < 2000; waited += 50) {
               // The new post's slide, once rendered: another element, or the
@@ -928,6 +947,7 @@
             incoming.style.transition = '';
           } finally {
             profileMedia.busy = false;
+            this.updateStepButtons?.();
           }
         };
 
@@ -945,7 +965,7 @@
           const list = profileMedia.hrefs;
           const known = list.length;
           try {
-            go(profileMedia.key);
+            go(profileMedia.key, {});
             await wait(100);
             // Like someone scrolling: stop just short of the bottom, then
             // creep down until x.com fetches one more page. Jumping straight
@@ -963,6 +983,53 @@
             loading = false;
           }
         };
+
+        // Keyboards and mice (the wide layout): the arrow keys, and arrow
+        // buttons like the carousel's own, step past a post's first or last
+        // photo the same way. Inside a post, x.com's own keys and buttons
+        // still move between its photos.
+        addEventListener('keydown', (e) => {
+          if ((e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (!VIEWER.test(location.pathname) || profileMedia.busy) return;
+          if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]')) return;
+          const step = stepFor(e.key === 'ArrowRight');
+          if (!step) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          advance(step);
+        }, true);
+
+        const ARROW = 'M12.957 4.54L20.414 12l-7.457 7.46-1.414-1.42L16.586 13H3v-2h13.586l-5.043-5.04 1.414-1.42z';
+        const buttons = [true, false].map((forward) => {
+          const b = document.createElement('div');
+          b.className = `ta-media-step ${forward ? 'ta-next' : 'ta-prev'}`;
+          b.setAttribute('role', 'button');
+          b.setAttribute('aria-label', forward ? 'Next post' : 'Previous post');
+          b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ARROW}"></path></svg>`;
+          b.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = !profileMedia.busy && stepFor(forward);
+            if (step) advance(step);
+          });
+          return { forward, b };
+        });
+        // Placed over the shown photo, where the carousel's own buttons go;
+        // only at its edges, so they never sit on top of x.com's.
+        this.updateStepButtons = () => {
+          const slide = VIEWER.test(location.pathname) && !profileMedia.busy && shownSlide();
+          for (const { forward, b } of buttons) {
+            const show = slide && matchMedia('(hover: hover)').matches && stepFor(forward);
+            if (!show) {
+              b.remove();
+              continue;
+            }
+            const r = slide.getBoundingClientRect();
+            b.style.top = `${r.top + r.height / 2 - 17}px`;
+            b.style.left = forward ? `${r.right - 12 - 34}px` : `${r.left + 12}px`;
+            if (!b.isConnected) document.body.append(b);
+          }
+        };
       },
       css: `
         #ta-media-loading {
@@ -975,12 +1042,53 @@
           background: #000;
           color: rgb(113 118 123);
           font: 24px/1 -apple-system, system-ui, sans-serif;
+        }
+        .ta-media-step {
+          position: fixed;
+          z-index: 2147483646;
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          background: rgb(15 20 25 / 0.75);
+          backdrop-filter: blur(4px);
+        }
+        .ta-media-step:hover {
+          background: rgb(39 44 48 / 0.75);
+        }
+        .ta-media-step svg {
+          width: 20px;
+          height: 20px;
+          fill: #fff;
+        }
+        .ta-media-step.ta-prev svg {
+          transform: scaleX(-1);
         }`,
       run() {
+        this.updateStepButtons?.();
         const m = location.pathname.match(/^\/([^/]+)\/media$/);
         if (!m) return;
         profileMedia.key = location.pathname + location.search;
-        profileMedia.hrefs = mediaList(m[1], new URLSearchParams(location.search).get('filter'));
+        const list = (profileMedia.hrefs = mediaList(m[1], new URLSearchParams(location.search).get('filter')));
+        // Pages x.com loaded before this script was injected (possible in
+        // Firefox's content mode) never reach the listener above. Fill them
+        // in from the tiles on screen, in their order: before the first
+        // known tile, after the known tile above them, or at the end when no
+        // tile on screen is known.
+        const onScreen = [...document.querySelectorAll('[data-testid="primaryColumn"] a[href*="/status/"]')]
+          .map((a) => a.getAttribute('href'))
+          .filter((href) => /\/status\/\d+\/(?:photo|video)\/\d+$/.test(href));
+        if (onScreen.every((href) => list.includes(href))) return;
+        const firstKnown = onScreen.findIndex((href) => list.includes(href));
+        let after = firstKnown < 0 ? list.length - 1 : list.indexOf(onScreen[firstKnown]) - 1;
+        for (const href of onScreen) {
+          const i = list.indexOf(href);
+          if (i >= 0) after = i;
+          else list.splice(++after, 0, href);
+        }
       },
     },
     {
@@ -995,9 +1103,8 @@
       // covers the photo.
       name: 'media-viewer-progress',
       init() {
-        graphqlListeners.push((op, xhr) => {
-          if (op !== 'UserByScreenName' || xhr.status !== 200) return;
-          const json = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+        graphqlListeners.push((op, json) => {
+          if (op !== 'UserByScreenName') return;
           const user = json?.data?.user?.result;
           const handle = user?.core?.screen_name;
           if (!handle) return;
@@ -1028,12 +1135,15 @@
         this.removal = null;
 
         // The viewer's action bar: the bottom group holding Reply, widened
-        // to the full-width row around it.
+        // to the row around it that spans the photo's pane (the whole screen
+        // in the narrow layout; the photo side of the wide layout's modal).
         const group = [...document.querySelectorAll('[role="group"]')].find(
           (g) => g.querySelector('[data-testid="reply"]') && g.getBoundingClientRect().top > innerHeight / 2,
         );
+        const pane = document.querySelector('[data-testid="swipe-to-dismiss"]')?.parentElement;
+        const paneWidth = Math.min(pane?.getBoundingClientRect().width || innerWidth, innerWidth);
         let host = group;
-        while (host && host.getBoundingClientRect().width < innerWidth - 1) host = host.parentElement;
+        while (host && host.getBoundingClientRect().width < paneWidth - 1) host = host.parentElement;
         if (!host) return;
 
         // One element for the viewer's whole life, moved into whichever
@@ -1126,11 +1236,19 @@
           this.addEventListener('loadend', () => {
             const op = urls.get(this)?.match(/\/i\/api\/graphql\/[^/]+\/([^/?]+)/)?.[1];
             if (!op) return;
-            for (const listener of graphqlListeners) {
+            if (this.status === 200 && graphqlListeners.length) {
+              // Parsed here, in the script's own scope (in Firefox's content
+              // mode, objects from the page's scope are only partly readable).
+              let json;
               try {
-                listener(op, this);
-              } catch (err) {
-                console.error('[twitter-annoyances] graphql listener:', err);
+                json = JSON.parse(this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText);
+              } catch {}
+              for (const listener of json ? graphqlListeners : []) {
+                try {
+                  listener(op, json);
+                } catch (err) {
+                  console.error('[twitter-annoyances] graphql listener:', err);
+                }
               }
             }
             if (this.status === 429) {

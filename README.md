@@ -45,7 +45,7 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 ### Behavior
 
 - Opens a profile's Media tab on Photos instead of Videos.
-- In the media viewer opened from a profile's Media tab, swiping left or right moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded. A thin line at the top shows how far back in their history the post is, from their newest post to the day they joined, with the item's place in the tab out of their posts with media.
+- In the media viewer opened from a profile's Media tab, swiping left or right (or, with a keyboard and mouse, the arrow keys and the arrow buttons by the photo) moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded. A thin line at the top shows how far back in their history the post is, from their newest post to the day they joined, with the item's place in the tab out of their posts with media.
 - Adds the rate-limit reset time to "Something went wrong" errors.
 - Strips share tracking params from copied and shared links, and from the address bar when you open one.
 
@@ -83,13 +83,14 @@ On Firefox, logged-in x.com's CSP blocks page injection, so Violentmonkey runs t
 
 ```sh
 npm install --prefix dev
+node dev/firefox.mjs login      # once: log in to x.com, then quit Firefox
 node dev/firefox.mjs start      # launch Firefox and the script server
 node dev/firefox.mjs install    # install the script into Violentmonkey, tracking edits
 node dev/firefox.mjs run <file> # run <file>'s default export: async ({ browser, page }) => result
 node dev/firefox.mjs stop
 ```
 
-Log in to x.com once in the window `start` opens. Leave Violentmonkey's installer tab open; closing it stops tracking.
+Log in with `login`, not in the window `start` opens: x.com refuses logins from a browser under automation ("We've temporarily limited your login"), and `start` runs Firefox with its remote agent on. The session carries over in the profile. Leave Violentmonkey's installer tab open; closing it stops tracking.
 
 ### Playwright
 

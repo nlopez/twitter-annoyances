@@ -1,6 +1,7 @@
 // Stock Firefox with Violentmonkey, for testing the script the way it runs
 // for real (including Violentmonkey's content-mode fallback on x.com).
 //
+//   node dev/firefox.mjs login          open the profile without automation, to log in to x.com
 //   node dev/firefox.mjs start          launch Firefox (and the script server)
 //   node dev/firefox.mjs install        install the script into Violentmonkey, tracking edits
 //   node dev/firefox.mjs run <file>     run <file>'s default export: async ({ browser, page }) => result
@@ -97,6 +98,20 @@ const start = async () => {
   return 'started';
 };
 
+// x.com's login screens the browser for automation and refuses one driven
+// over the remote protocol ("We've temporarily limited your login"). So log
+// in with the same profile started normally; the session cookies then carry
+// over to `start`. Quit this Firefox before running `start`.
+const login = async () => {
+  if (await isUp(BIDI_URL)) throw new Error('the automated Firefox is running; run `stop` first');
+  mkdirSync(PROFILE, { recursive: true });
+  spawn(FIREFOX, ['--profile', PROFILE, '--no-remote', 'https://x.com/i/flow/login'], {
+    detached: true,
+    stdio: 'ignore',
+  }).unref();
+  return 'log in, then quit Firefox and run `start`';
+};
+
 // Open the script URL; Violentmonkey intercepts it and opens its installer
 // in a new tab. A connection only sees tabs that existed when it connected,
 // so look for the installer with a fresh connection each time.
@@ -155,9 +170,9 @@ const stop = async () => {
 };
 
 const [cmd, arg] = process.argv.slice(2);
-const commands = { start, install, run: () => run(arg), stop };
+const commands = { login, start, install, run: () => run(arg), stop };
 if (!commands[cmd]) {
-  console.error('usage: node dev/firefox.mjs start | install | run <file> | stop');
+  console.error('usage: node dev/firefox.mjs login | start | install | run <file> | stop');
   process.exit(2);
 }
 const result = await commands[cmd]();

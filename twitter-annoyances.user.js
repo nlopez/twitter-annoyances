@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.28
+// @version      0.1.29
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -54,8 +54,8 @@
   const postMediaCounts = new Map();
   const postLastMedia = new Map();
 
-  // Each post's media at full size, by post ID: { author, items: [{ url,
-  // ext }] }, in the post's order. Photos at their original size, videos and
+  // Each post's media at full size, by post ID: { author, text, hashtags,
+  // items: [{ url, ext }] }, items in the post's order. Photos at their original size, videos and
   // GIFs as their highest-bitrate MP4. Filled from x.com's GraphQL responses.
   const postMedia = new Map();
   const fullSizeMedia = (media) => {
@@ -67,6 +67,16 @@
       .filter((v) => v.content_type === 'video/mp4' && v.url)
       .reduce((a, b) => ((b.bitrate ?? 0) > (a?.bitrate ?? -1) ? b : a), null);
     return best && { url: best.url, ext: 'mp4' };
+  };
+  // A post's text as shown (long posts in full, links expanded, its media
+  // links removed) and its hashtags.
+  const postText = (node) => {
+    const note = node.note_tweet?.note_tweet_results?.result;
+    let text = note?.text ?? (node.legacy?.full_text ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const entities = note?.entity_set ?? node.legacy?.entities ?? {};
+    for (const u of entities.urls ?? []) if (u.url && u.expanded_url) text = text.replaceAll(u.url, u.expanded_url);
+    for (const m of node.legacy?.extended_entities?.media ?? []) if (m.url) text = text.replaceAll(m.url, '');
+    return { text: text.trim(), hashtags: (entities.hashtags ?? []).map((h) => h.text).filter(Boolean) };
   };
 
   // The Media tab last shown: its URL and its list. busy while a swipe moves
@@ -822,7 +832,7 @@
                 node.core?.user_results?.result?.core?.screen_name ??
                 node.core?.user_results?.result?.legacy?.screen_name ??
                 pathOf(media[0]?.expanded_url)?.split('/')[1];
-              postMedia.set(node.rest_id, { author, items: media.map(fullSizeMedia) });
+              postMedia.set(node.rest_id, { author, ...postText(node), items: media.map(fullSizeMedia) });
             }
             for (const value of Object.values(node)) visit(value, depth + 1);
           };
@@ -1401,19 +1411,19 @@
             if (!items.length) items = [...article.querySelectorAll('[data-testid="tweetPhoto"] img')].map(origOf).filter(Boolean);
           }
           const author = known?.author ?? location.pathname.split('/')[1];
-          // Files are numbered by their place in the post when it has more
-          // than one, or when the viewer shows one of several.
-          const numbers = viewer ? [Number(index)] : items.map((_, i) => i + 1);
-          const numbered = viewer ? (known?.items.length ?? 1) > 1 : items.length > 1;
-          return items.length ? { id, author, items, numbers, numbered } : null;
+          const shownText = article?.querySelector('[data-testid="tweetText"]')?.innerText.trim() ?? '';
+          const text = known?.text ?? shownText;
+          const hashtags = known?.hashtags ?? [...shownText.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]);
+          return items.length ? { id, author, text, hashtags, items } : null;
         };
 
         // Original photos are sometimes only available as PNG, or capped at
         // 4096px; try those in turn.
-        // Fetches one item and stamps it with the post's time: in its own
-        // metadata (what photo apps date it by), and as the File's
-        // lastModified (which some save targets keep).
-        const fetchFile = async ({ url, ext }, name, posted) => {
+        // Fetches one item and stamps it with the post's details: in its own
+        // metadata (what photo apps date and caption it by), and its time as
+        // the File's lastModified (which some save targets keep).
+        const fetchFile = async ({ url, ext }, name, meta) => {
+          const { posted } = meta;
           const tries = ext === 'mp4' ? [url] : [url, url.replace(/format=\w+/, 'format=png'), url.replace(/name=orig/, 'name=4096x4096')];
           for (const tryUrl of tries) {
             const res = await fetch(tryUrl, { credentials: 'omit' });
@@ -1422,7 +1432,13 @@
             const type = res.headers.get('content-type')?.split(';')[0] || (ext === 'mp4' ? 'video/mp4' : `image/${ext}`);
             const fileExt = type.split('/')[1]?.replace('jpeg', 'jpg') ?? ext;
             const stamped =
-              type === 'image/jpeg' ? withJpegDate(bytes, posted) : type === 'video/mp4' ? withMp4Date(bytes, posted) : bytes;
+              type === 'image/jpeg'
+                ? withJpegMeta(bytes, meta)
+                : type === 'image/png'
+                  ? withPngMeta(bytes, meta)
+                  : type === 'video/mp4'
+                    ? withMp4Date(bytes, posted)
+                    : bytes;
             return new File([stamped], `${name}.${fileExt}`, { type, lastModified: posted.getTime() });
           }
           throw new Error(`couldn't fetch ${url}`);
@@ -1437,20 +1453,9 @@
           return `${m < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(m) / 60))}:${pad(Math.abs(m) % 60)}`;
         };
 
-        // Adds an EXIF block (IFD0 DateTime; Exif DateTimeOriginal,
-        // CreateDate and OffsetTimeOriginal) to a JPEG that has none (x.com
-        // strips metadata), after its JFIF header if it has one.
-        const withJpegDate = (jpeg, posted) => {
-          if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return jpeg;
-          let at = 2;
-          for (let p = 2; p + 4 < jpeg.length && jpeg[p] === 0xff; ) {
-            const marker = jpeg[p + 1];
-            const len = (jpeg[p + 2] << 8) | jpeg[p + 3];
-            if (marker === 0xe1) return jpeg; // already has Exif/XMP
-            if (marker !== 0xe0) break;
-            p += 2 + len;
-            at = p;
-          }
+        // An EXIF TIFF block with the post's time: IFD0 DateTime; Exif
+        // DateTimeOriginal, CreateDate and OffsetTimeOriginal.
+        const exifTiff = (posted) => {
           const date = new TextEncoder().encode(`${exifDate(posted)}\0`); // 20 bytes
           const offset = new TextEncoder().encode(`${exifOffset(posted)}\0`); // 7 bytes
           const tiff = new DataView(new ArrayBuffer(8 + 30 + 42 + date.length + offset.length));
@@ -1467,16 +1472,108 @@
           entry(0x9011, 2, offset.length, offsetAt), u32(0); // Exif IFD
           u8.set(date, dateAt);
           u8.set(offset, offsetAt);
-          const header = new Uint8Array([0xff, 0xe1, 0, 0, 0x45, 0x78, 0x69, 0x66, 0, 0]); // APP1 "Exif\0\0"
-          const segmentLength = 2 + 6 + u8.length;
-          header[2] = segmentLength >> 8;
-          header[3] = segmentLength & 0xff;
-          const out = new Uint8Array(jpeg.length + header.length + u8.length);
-          out.set(jpeg.subarray(0, at), 0);
-          out.set(header, at);
-          out.set(u8, at + header.length);
-          out.set(jpeg.subarray(at), at + header.length + u8.length);
+          return u8;
+        };
+
+        // An XMP packet with what Apple Photos and other apps read: the
+        // title (dc:title), caption (dc:description), keywords (dc:subject),
+        // the post's URL (dc:source) and the posted time.
+        const xmpPacket = ({ posted, title, caption, keywords, source }) => {
+          const esc = (t) =>
+            t
+              .replace(/[^\t\n\r -퟿-�\u{10000}-\u{10FFFF}]/gu, '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+          const alt = (t) => `<rdf:Alt><rdf:li xml:lang="x-default">${esc(t)}</rdf:li></rdf:Alt>`;
+          const [day, time] = exifDate(posted).split(' ');
+          const iso = `${day.replaceAll(':', '-')}T${time}${exifOffset(posted)}`;
+          return utf8(
+            '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>' +
+              '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+              '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">' +
+              `<dc:title>${alt(title)}</dc:title>` +
+              `<dc:description>${alt(caption)}</dc:description>` +
+              `<dc:subject><rdf:Bag>${keywords.map((k) => `<rdf:li>${esc(k)}</rdf:li>`).join('')}</rdf:Bag></dc:subject>` +
+              `<dc:source>${esc(source)}</dc:source>` +
+              `<xmp:CreateDate>${iso}</xmp:CreateDate>` +
+              `<photoshop:DateCreated>${iso}</photoshop:DateCreated>` +
+              '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>',
+          );
+        };
+
+        const utf8 = (t) => new TextEncoder().encode(t);
+        const concat = (...parts) => {
+          const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let o = 0;
+          for (const p of parts) out.set(p, o), (o += p.length);
           return out;
+        };
+
+        // Adds EXIF and XMP APP1 segments to a JPEG that has neither (x.com
+        // strips metadata), after its JFIF header if it has one.
+        const withJpegMeta = (jpeg, meta) => {
+          if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return jpeg;
+          let at = 2;
+          for (let p = 2; p + 4 < jpeg.length && jpeg[p] === 0xff; ) {
+            const marker = jpeg[p + 1];
+            const len = (jpeg[p + 2] << 8) | jpeg[p + 3];
+            if (marker === 0xe1) return jpeg; // already has Exif/XMP
+            if (marker !== 0xe0) break;
+            p += 2 + len;
+            at = p;
+          }
+          // A segment's length (2 bytes, counting itself) caps it at 64 KB.
+          const app1 = (...body) => {
+            const length = 2 + body.reduce((n, p) => n + p.length, 0);
+            return length > 0xffff ? new Uint8Array() : concat(new Uint8Array([0xff, 0xe1, length >> 8, length & 0xff]), ...body);
+          };
+          return concat(
+            jpeg.subarray(0, at),
+            app1(utf8('Exif\0\0'), exifTiff(meta.posted)),
+            app1(utf8('http://ns.adobe.com/xap/1.0/\0'), xmpPacket(meta)),
+            jpeg.subarray(at),
+          );
+        };
+
+        const crcTable = Array.from({ length: 256 }, (_, n) => {
+          for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+          return n >>> 0;
+        });
+        const crc32 = (bytes) => {
+          let c = 0xffffffff;
+          for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+          return (c ^ 0xffffffff) >>> 0;
+        };
+        const pngChunk = (type, data) => {
+          const typed = concat(utf8(type), data);
+          const out = new Uint8Array(8 + data.length + 4);
+          const view = new DataView(out.buffer);
+          view.setUint32(0, data.length);
+          out.set(typed, 4);
+          view.setUint32(8 + data.length, crc32(typed));
+          return out;
+        };
+
+        // Adds the same EXIF (an eXIf chunk) and XMP (an iTXt chunk) to a
+        // PNG that has no EXIF, right after its IHDR header.
+        const withPngMeta = (png, meta) => {
+          if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].some((b, i) => png[i] !== b)) return png;
+          const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+          const type = (p) => String.fromCharCode(png[p + 4], png[p + 5], png[p + 6], png[p + 7]);
+          for (let p = 8; p + 8 <= png.length; p += 12 + view.getUint32(p)) {
+            if (type(p) === 'eXIf') return png;
+            if (type(p) === 'IDAT') break;
+          }
+          const afterIhdr = 8 + 12 + view.getUint32(8);
+          return concat(
+            png.subarray(0, afterIhdr),
+            pngChunk('eXIf', exifTiff(meta.posted)),
+            // Keyword, then empty compression flag, method, language and
+            // translated keyword.
+            pngChunk('iTXt', concat(utf8('XML:com.adobe.xmp\0\0\0\0\0'), xmpPacket(meta))),
+            png.subarray(afterIhdr),
+          );
         };
 
         // Sets the creation and modification times (seconds since 1904, UTC)
@@ -1550,14 +1647,28 @@
           }
           setIcon(button, DOWNLOAD_PATH, 'busy');
           try {
-            // account-YYYYMMDD-HHMMSS-postid(-n), in local time, so files
-            // sort by when they were posted.
+            // "[twitter] account—YYYY.MM.DD—postid—mediaid", the date in
+            // local time and the media ID being the file's name on x.com's
+            // CDN.
             const posted = new Date(postTime(what.id));
-            const stamp = `${posted.getFullYear()}${pad(posted.getMonth() + 1)}${pad(posted.getDate())}-${pad(posted.getHours())}${pad(posted.getMinutes())}${pad(posted.getSeconds())}`;
+            const date = `${posted.getFullYear()}.${pad(posted.getMonth() + 1)}.${pad(posted.getDate())}`;
+            const source = `https://x.com/${what.author}/status/${what.id}`;
+            const keywords = ['twitter', what.author];
+            for (const tag of what.hashtags) {
+              if (!keywords.some((k) => k.toLowerCase() === tag.toLowerCase())) keywords.push(tag);
+            }
+            const meta = {
+              posted,
+              title: `@${what.author}`,
+              caption: what.text ? `${what.text}\n\n${source}` : source,
+              keywords,
+              source,
+            };
             const fetched = await Promise.all(
-              what.items.map((item, i) =>
-                fetchFile(item, `${what.author}-${stamp}-${what.id}${what.numbered ? `-${what.numbers[i]}` : ''}`, posted),
-              ),
+              what.items.map((item) => {
+                const mediaId = new URL(item.url).pathname.split('/').pop().replace(/\.\w+$/, '');
+                return fetchFile(item, `[twitter] ${what.author}—${date}—${what.id}—${mediaId}`, meta);
+              }),
             );
             if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: fetched })) {
               return share(button, fetched);

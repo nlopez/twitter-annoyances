@@ -133,9 +133,10 @@ const install = async () => {
     await waitFor(async () => (found = await findInstaller()), 'the Violentmonkey installer', 30000);
   }
   const { browser, page } = found;
+  let result;
   try {
     // Violentmonkey 2.50's installer: tick "Reload tab", then "Track external edits".
-    return await page.evaluate(async () => {
+    result = await page.evaluate(async () => {
       const deadline = Date.now() + 15000;
       const find = (re) => [...document.querySelectorAll('button, label')].find((el) => re.test(el.textContent));
       while (!find(/track external edits/i) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
@@ -149,6 +150,30 @@ const install = async () => {
   } finally {
     await browser.disconnect();
   }
+  await tidyTabs();
+  return result;
+};
+
+const isX = (url) => /^https:\/\/(x|twitter)\.com\//.test(url);
+
+// The installer tab has to stay open (closing it stops tracking), but the
+// tab opened to load the script URL is left over once Violentmonkey has
+// taken it to its installer, and the installer is left in front. Close the
+// leftover and put x.com back in front.
+const tidyTabs = async () => {
+  const browser = await connect();
+  try {
+    // (The remote protocol also lists an about:blank context that isn't a
+    // tab and can't be closed; closing it is a harmless no-op.)
+    for (const p of await browser.pages()) {
+      const url = p.url();
+      if (url === SCRIPT_URL || url === 'about:blank') await p.close().catch(() => {});
+    }
+    const x = (await browser.pages()).find((p) => isX(p.url()));
+    await x?.bringToFront();
+  } finally {
+    await browser.disconnect();
+  }
 };
 
 const run = async (file) => {
@@ -156,7 +181,9 @@ const run = async (file) => {
   const browser = await connect();
   try {
     const pages = await browser.pages();
-    const page = pages.find((p) => /^https:\/\/(x|twitter)\.com\//.test(p.url())) ?? pages[0] ?? (await browser.newPage());
+    const page = pages.find((p) => isX(p.url())) ?? pages[0] ?? (await browser.newPage());
+    // A background tab gets no animation frames, which stalls the script.
+    await page.bringToFront();
     return await fn({ browser, page });
   } finally {
     await browser.disconnect();

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.24
+// @version      0.1.27
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -53,6 +53,21 @@
   // its last one, by post ID.
   const postMediaCounts = new Map();
   const postLastMedia = new Map();
+
+  // Each post's media at full size, by post ID: { author, items: [{ url,
+  // ext }] }, in the post's order. Photos at their original size, videos and
+  // GIFs as their highest-bitrate MP4. Filled from x.com's GraphQL responses.
+  const postMedia = new Map();
+  const fullSizeMedia = (media) => {
+    if (media.type === 'photo') {
+      const m = media.media_url_https?.match(/^(https:\/\/pbs\.twimg\.com\/media\/[^.?]+)\.(\w+)/);
+      return m && { url: `${m[1]}?format=${m[2]}&name=orig`, ext: m[2] };
+    }
+    const best = (media.video_info?.variants ?? [])
+      .filter((v) => v.content_type === 'video/mp4' && v.url)
+      .reduce((a, b) => ((b.bitrate ?? 0) > (a?.bitrate ?? -1) ? b : a), null);
+    return best && { url: best.url, ext: 'mp4' };
+  };
 
   // The Media tab last shown: its URL and its list. busy while a swipe moves
   // between items, so the progress line doesn't flicker in between.
@@ -790,9 +805,10 @@
       // item slides in, like the carousel's own transition.
       name: 'swipe-through-profile-media',
       init() {
-        // Each post's photo and video count, and its last one's link, from
-        // any GraphQL response that includes the post: the grid's timeline
-        // pages, and the post's details when the viewer opens it.
+        // Each post's photo and video count, its last one's link, and its
+        // media at full size (for save-media), from any GraphQL response that
+        // includes the post: timelines, the grid's pages, and the post's
+        // details when the viewer opens it.
         const pathOf = (url) => url?.replace(/^https?:\/\/[^/]+/, '');
         graphqlListeners.push((op, json) => {
           const visit = (node, depth) => {
@@ -802,6 +818,11 @@
               postMediaCounts.set(node.rest_id, media.length);
               const last = pathOf(media.at(-1)?.expanded_url);
               if (last) postLastMedia.set(node.rest_id, last);
+              const author =
+                node.core?.user_results?.result?.core?.screen_name ??
+                node.core?.user_results?.result?.legacy?.screen_name ??
+                pathOf(media[0]?.expanded_url)?.split('/')[1];
+              postMedia.set(node.rest_id, { author, items: media.map(fullSizeMedia) });
             }
             for (const value of Object.values(node)) visit(value, depth + 1);
           };
@@ -1276,6 +1297,362 @@
         #ta-media-progress.ta-count-below .ta-count {
           bottom: auto;
           top: var(--ta-below-icons);
+        }`,
+    },
+    {
+      // As a home screen web app on a tablet, start the page below the status
+      // bar. x.com's viewport asks to be drawn under it (viewport-fit=cover),
+      // and while its phone layout pads for that, its wide layout doesn't, so
+      // iOS fades its header and sidebar under the status bar. Phones and
+      // browser tabs keep x.com's viewport.
+      name: 'tablet-web-app-below-status-bar',
+      init() {
+        const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+        const tablet = Math.min(screen.width, screen.height) >= 600;
+        if (!standalone || !tablet) return;
+        const fix = (meta) => {
+          const content = meta.getAttribute('content') ?? '';
+          if (/viewport-fit\s*=\s*cover/.test(content)) {
+            meta.setAttribute('content', content.replace(/,?\s*viewport-fit\s*=\s*cover/, ''));
+          }
+        };
+        // At document-start the head may not be parsed yet, and x.com may
+        // rewrite the tag later, so watch the head once it exists.
+        const watchHead = (head) => {
+          const check = () => {
+            const meta = head.querySelector('meta[name="viewport"]');
+            if (meta) fix(meta);
+          };
+          check();
+          new MutationObserver(check).observe(head, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['content'],
+          });
+        };
+        if (document.head) watchHead(document.head);
+        else {
+          new MutationObserver((_, obs) => {
+            if (!document.head) return;
+            obs.disconnect();
+            watchHead(document.head);
+          }).observe(document, { childList: true, subtree: true });
+        }
+      },
+    },
+    {
+      // Space a post's and the media viewer's action bar buttons evenly. x.com
+      // stretches Reply, Repost, Like and Views and packs the rest (Bookmark,
+      // Share, and Save from save-media) at the end.
+      name: 'even-action-bars',
+      css: `
+        [role="group"]:has(> * [data-testid="reply"]):not(:has([role="group"])) {
+          justify-content: space-between !important;
+        }
+        [role="group"]:has(> * [data-testid="reply"]):not(:has([role="group"])) > * {
+          flex: 0 0 auto !important;
+          margin-left: 0 !important;
+          margin-right: 0 !important;
+        }`,
+    },
+    {
+      // A Save button before Share in the action bar of posts with photos or
+      // videos, and in the media viewer's: saves them at full size (photos
+      // at their original size, videos and GIFs as their best MP4). A post's
+      // button saves all its media; the viewer's saves the one shown. On
+      // touch devices it opens the share sheet (so iOS offers Save to
+      // Photos); otherwise it downloads the files.
+      name: 'save-media',
+      init() {
+        const DOWNLOAD_PATH = 'M11 3h2v10.586l3.793-3.793 1.414 1.414L12 17.414l-6.207-6.207 1.414-1.414L11 13.586V3zM4 19h16v2H4v-2z';
+        const CHECK_PATH = 'M9.64 18.952l-5.55-4.861 1.317-1.504 3.951 3.459 8.459-10.948L19.4 6.32 9.64 18.952z';
+        const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/(\d+)$/;
+        const origOf = (img) => {
+          const m = img?.src.match(/^(https:\/\/pbs\.twimg\.com\/media\/[^?]+)\?.*format=(\w+)/);
+          return m && { url: `${m[1]}?format=${m[2]}&name=orig`, ext: m[2] };
+        };
+
+        const postIdOf = (article) =>
+          [...article.querySelectorAll('a[href*="/status/"]')]
+            .find((a) => a.querySelector('time'))
+            ?.getAttribute('href')
+            .match(/\/status\/(\d+)/)?.[1];
+
+        // What a button saves: from x.com's data when it has been seen, or
+        // else the post's photos on the page (videos need the data).
+        const itemsFor = (button) => {
+          const viewer = button.closest('[data-ta-save-scope="viewer"]');
+          const article = button.closest('article');
+          const [, viewerId, index] = location.pathname.match(VIEWER) ?? [];
+          const id = viewer ? viewerId : article && postIdOf(article);
+          if (!id) return null;
+          const known = postMedia.get(id);
+          let items;
+          if (viewer) {
+            // The shown photo or video; the photo on screen if x.com's data
+            // hasn't arrived yet.
+            const shown = [...document.querySelectorAll('[data-testid="swipe-to-dismiss"] img[src*="pbs.twimg.com/media/"]')].find(
+              (img) => Math.abs(img.getBoundingClientRect().left + img.getBoundingClientRect().width / 2 - innerWidth / 2) < innerWidth / 2,
+            );
+            items = [known?.items[Number(index) - 1] ?? origOf(shown)].filter(Boolean);
+          } else {
+            items = known?.items.filter(Boolean) ?? [];
+            if (!items.length) items = [...article.querySelectorAll('[data-testid="tweetPhoto"] img')].map(origOf).filter(Boolean);
+          }
+          const author = known?.author ?? location.pathname.split('/')[1];
+          // Files are numbered by their place in the post when it has more
+          // than one, or when the viewer shows one of several.
+          const numbers = viewer ? [Number(index)] : items.map((_, i) => i + 1);
+          const numbered = viewer ? (known?.items.length ?? 1) > 1 : items.length > 1;
+          return items.length ? { id, author, items, numbers, numbered } : null;
+        };
+
+        // Original photos are sometimes only available as PNG, or capped at
+        // 4096px; try those in turn.
+        // Fetches one item and stamps it with the post's time: in its own
+        // metadata (what photo apps date it by), and as the File's
+        // lastModified (which some save targets keep).
+        const fetchFile = async ({ url, ext }, name, posted) => {
+          const tries = ext === 'mp4' ? [url] : [url, url.replace(/format=\w+/, 'format=png'), url.replace(/name=orig/, 'name=4096x4096')];
+          for (const tryUrl of tries) {
+            const res = await fetch(tryUrl, { credentials: 'omit' });
+            if (!res.ok) continue;
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            const type = res.headers.get('content-type')?.split(';')[0] || (ext === 'mp4' ? 'video/mp4' : `image/${ext}`);
+            const fileExt = type.split('/')[1]?.replace('jpeg', 'jpg') ?? ext;
+            const stamped =
+              type === 'image/jpeg' ? withJpegDate(bytes, posted) : type === 'video/mp4' ? withMp4Date(bytes, posted) : bytes;
+            return new File([stamped], `${name}.${fileExt}`, { type, lastModified: posted.getTime() });
+          }
+          throw new Error(`couldn't fetch ${url}`);
+        };
+
+        // "YYYY:MM:DD HH:MM:SS" and "+HH:MM" in local time, as EXIF wants.
+        const pad = (n) => String(n).padStart(2, '0');
+        const exifDate = (d) =>
+          `${d.getFullYear()}:${pad(d.getMonth() + 1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        const exifOffset = (d) => {
+          const m = -d.getTimezoneOffset();
+          return `${m < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(m) / 60))}:${pad(Math.abs(m) % 60)}`;
+        };
+
+        // Adds an EXIF block (IFD0 DateTime; Exif DateTimeOriginal,
+        // CreateDate and OffsetTimeOriginal) to a JPEG that has none (x.com
+        // strips metadata), after its JFIF header if it has one.
+        const withJpegDate = (jpeg, posted) => {
+          if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return jpeg;
+          let at = 2;
+          for (let p = 2; p + 4 < jpeg.length && jpeg[p] === 0xff; ) {
+            const marker = jpeg[p + 1];
+            const len = (jpeg[p + 2] << 8) | jpeg[p + 3];
+            if (marker === 0xe1) return jpeg; // already has Exif/XMP
+            if (marker !== 0xe0) break;
+            p += 2 + len;
+            at = p;
+          }
+          const date = new TextEncoder().encode(`${exifDate(posted)}\0`); // 20 bytes
+          const offset = new TextEncoder().encode(`${exifOffset(posted)}\0`); // 7 bytes
+          const tiff = new DataView(new ArrayBuffer(8 + 30 + 42 + date.length + offset.length));
+          const u8 = new Uint8Array(tiff.buffer);
+          let o = 0;
+          const u16 = (v) => (tiff.setUint16(o, v, true), (o += 2));
+          const u32 = (v) => (tiff.setUint32(o, v, true), (o += 4));
+          const entry = (tag, type, count, value) => (u16(tag), u16(type), u32(count), u32(value));
+          const dateAt = 8 + 30 + 42;
+          const offsetAt = dateAt + date.length;
+          u16(0x4949), u16(42), u32(8); // little-endian TIFF, IFD0 at 8
+          u16(2), entry(0x0132, 2, date.length, dateAt), entry(0x8769, 4, 1, 8 + 30), u32(0); // IFD0
+          u16(3), entry(0x9003, 2, date.length, dateAt), entry(0x9004, 2, date.length, dateAt);
+          entry(0x9011, 2, offset.length, offsetAt), u32(0); // Exif IFD
+          u8.set(date, dateAt);
+          u8.set(offset, offsetAt);
+          const header = new Uint8Array([0xff, 0xe1, 0, 0, 0x45, 0x78, 0x69, 0x66, 0, 0]); // APP1 "Exif\0\0"
+          const segmentLength = 2 + 6 + u8.length;
+          header[2] = segmentLength >> 8;
+          header[3] = segmentLength & 0xff;
+          const out = new Uint8Array(jpeg.length + header.length + u8.length);
+          out.set(jpeg.subarray(0, at), 0);
+          out.set(header, at);
+          out.set(u8, at + header.length);
+          out.set(jpeg.subarray(at), at + header.length + u8.length);
+          return out;
+        };
+
+        // Sets the creation and modification times (seconds since 1904, UTC)
+        // of an MP4's movie, track and media headers, in place.
+        const withMp4Date = (mp4, posted) => {
+          const view = new DataView(mp4.buffer, mp4.byteOffset, mp4.byteLength);
+          const seconds = Math.floor(posted.getTime() / 1000) + 2082844800;
+          const type = (p) => String.fromCharCode(mp4[p + 4], mp4[p + 5], mp4[p + 6], mp4[p + 7]);
+          const walk = (start, end) => {
+            for (let p = start; p + 8 <= end; ) {
+              let size = view.getUint32(p);
+              let header = 8;
+              if (size === 1) {
+                size = Number(view.getBigUint64(p + 8));
+                header = 16;
+              } else if (size === 0) size = end - p;
+              if (size < header || p + size > end) return;
+              const box = type(p);
+              if (box === 'moov' || box === 'trak' || box === 'mdia') walk(p + header, p + size);
+              else if (box === 'mvhd' || box === 'tkhd' || box === 'mdhd') {
+                const fields = p + header + 4; // after version and flags
+                if (mp4[p + header] === 1) {
+                  view.setBigUint64(fields, BigInt(seconds));
+                  view.setBigUint64(fields + 8, BigInt(seconds));
+                } else {
+                  view.setUint32(fields, seconds);
+                  view.setUint32(fields + 4, seconds);
+                }
+              }
+              p += size;
+            }
+          };
+          walk(0, mp4.length);
+          return mp4;
+        };
+
+        const setIcon = (button, path, state) => {
+          button.dataset.taState = state;
+          button.querySelector('svg > g').innerHTML = `<path d="${path}"></path>`;
+        };
+
+        // Files fetched for a share that the browser refused (the tap's
+        // permission ran out while fetching): the next tap shares them.
+        const ready = new WeakMap();
+        const share = async (button, files) => {
+          try {
+            await navigator.share({ files });
+            ready.delete(button);
+            setIcon(button, CHECK_PATH, 'done');
+          } catch (err) {
+            if (err.name === 'NotAllowedError') {
+              ready.set(button, files);
+              setIcon(button, DOWNLOAD_PATH, 'ready');
+              return;
+            }
+            ready.delete(button);
+            setIcon(button, DOWNLOAD_PATH, err.name === 'AbortError' ? 'idle' : 'error');
+            return;
+          }
+          setTimeout(() => setIcon(button, DOWNLOAD_PATH, 'idle'), 1500);
+        };
+
+        const save = async (button) => {
+          if (button.dataset.taState === 'busy') return;
+          const files = ready.get(button);
+          if (files) return share(button, files);
+          const what = itemsFor(button);
+          if (!what) {
+            setIcon(button, DOWNLOAD_PATH, 'error');
+            return;
+          }
+          setIcon(button, DOWNLOAD_PATH, 'busy');
+          try {
+            // account-YYYYMMDD-HHMMSS-postid(-n), in local time, so files
+            // sort by when they were posted.
+            const posted = new Date(postTime(what.id));
+            const stamp = `${posted.getFullYear()}${pad(posted.getMonth() + 1)}${pad(posted.getDate())}-${pad(posted.getHours())}${pad(posted.getMinutes())}${pad(posted.getSeconds())}`;
+            const fetched = await Promise.all(
+              what.items.map((item, i) =>
+                fetchFile(item, `${what.author}-${stamp}-${what.id}${what.numbered ? `-${what.numbers[i]}` : ''}`, posted),
+              ),
+            );
+            if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: fetched })) {
+              return share(button, fetched);
+            }
+            for (const file of fetched) {
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(file);
+              a.download = file.name;
+              document.body.append(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+            }
+            setIcon(button, CHECK_PATH, 'done');
+            setTimeout(() => setIcon(button, DOWNLOAD_PATH, 'idle'), 1500);
+          } catch (err) {
+            console.error('[twitter-annoyances] save:', err);
+            setIcon(button, DOWNLOAD_PATH, 'error');
+          }
+        };
+
+        // A copy of the bar's Share button, its last button (its look,
+        // x.com's styling), without x.com's menu behavior. Inserted just
+        // before Share's own wrapper, which some bars group with Bookmark.
+        const shareItemIn = (group) => {
+          let el = [...group.querySelectorAll('button:not([data-testid="ta-save"])')].at(-1);
+          if (!el?.querySelector('svg > g')) return null;
+          while (el.parentElement !== group && el.parentElement.children.length === 1) el = el.parentElement;
+          return el;
+        };
+        // x.com renders some buttons (Bookmark) after the bar first appears,
+        // placing them just before Share, so put Save back in its place.
+        this.keepBeforeShare = (item) => {
+          const shareItem = shareItemIn(item.closest('[role="group"]'));
+          if (shareItem && item.nextElementSibling !== shareItem) shareItem.before(item);
+        };
+        this.addButton = (group, scope) => {
+          const shareItem = shareItemIn(group);
+          if (!shareItem) return;
+          const item = shareItem.cloneNode(true);
+          const button = item.querySelector('button');
+          for (const attr of ['aria-expanded', 'aria-haspopup']) button.removeAttribute(attr);
+          button.setAttribute('aria-label', 'Save media');
+          button.dataset.testid = 'ta-save';
+          item.dataset.taSaveScope = scope;
+          setIcon(button, DOWNLOAD_PATH, 'idle');
+          button.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            save(button);
+          });
+          shareItem.before(item);
+        };
+
+        // Only posts with something to save: media x.com's data describes,
+        // or photos on the page. (A live broadcast shows a video player but
+        // has no file.)
+        this.saveable = (article) => {
+          const id = postIdOf(article);
+          return (
+            !!postMedia.get(id)?.items.some(Boolean) ||
+            !!article.querySelector('[data-testid="tweetPhoto"] img[src*="pbs.twimg.com/media/"]')
+          );
+        };
+      },
+      run() {
+        // Action bars only: a group holding Reply and no other group. (The
+        // wide layout's media modal is itself a group around everything.)
+        const BAR = '[role="group"]:has([data-testid="reply"]):not(:has([role="group"]))';
+        const POST_WITH_MEDIA =
+          'article[data-testid="tweet"]:has([data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"])';
+        for (const group of document.querySelectorAll(`${POST_WITH_MEDIA} ${BAR}:not(:has([data-testid="ta-save"]))`)) {
+          if (this.saveable(group.closest('article'))) this.addButton(group, 'post');
+        }
+        // The media viewer's own bar (not inside a post).
+        if (/\/status\/\d+\/(?:photo|video)\/\d+$/.test(location.pathname)) {
+          for (const group of document.querySelectorAll(`${BAR}:not(:has([data-testid="ta-save"]))`)) {
+            if (!group.closest('article') && group.getBoundingClientRect().top > innerHeight / 2) this.addButton(group, 'viewer');
+          }
+        }
+        for (const item of document.querySelectorAll('[data-ta-save-scope]')) this.keepBeforeShare(item);
+      },
+      css: `
+        [data-testid="ta-save"][data-ta-state="busy"] {
+          opacity: 0.5;
+          pointer-events: none;
+        }
+        [data-testid="ta-save"][data-ta-state="ready"] svg {
+          color: rgb(29 155 240);
+        }
+        [data-testid="ta-save"][data-ta-state="done"] svg {
+          color: rgb(0 186 124);
+        }
+        [data-testid="ta-save"][data-ta-state="error"] svg {
+          color: rgb(244 33 46);
         }`,
     },
     {

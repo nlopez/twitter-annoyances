@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.22
+// @version      0.1.24
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -173,8 +173,13 @@
   // Left-nav items to move into the "More" menu, as selectors within the
   // left column's header. X Money sits in the header but outside the nav.
   const NAV_COLUMN = 'header[role="banner"]';
-  // Present only in the labeled (wide) nav, relative to NAV_COLUMN.
-  const WIDE_NAV_LABEL = 'nav[role="navigation"] > a[data-testid="AppTabBar_Profile_Link"] div[dir]';
+
+  const REPO_URL = 'https://github.com/nlopez/twitter-annoyances';
+
+  // x.com's X logo, and the old Twitter bird drawn in its place.
+  const X_LOGO_PATH_PREFIX = 'M21.742 21.75l-7.563-11.179';
+  const BIRD_PATH =
+    'M23.643 4.937c-.835.37-1.732.62-2.675.733.962-.576 1.7-1.49 2.048-2.578-.9.534-1.897.922-2.958 1.13-.85-.904-2.06-1.47-3.4-1.47-2.572 0-4.658 2.086-4.658 4.66 0 .364.042.718.12 1.06-3.873-.195-7.304-2.05-9.602-4.868-.4.69-.63 1.49-.63 2.342 0 1.616.823 3.043 2.072 3.878-.764-.025-1.482-.234-2.11-.583v.06c0 2.257 1.605 4.14 3.737 4.568-.392.106-.803.162-1.227.162-.3 0-.593-.028-.877-.082.593 1.850 2.313 3.198 4.352 3.234-1.595 1.250-3.604 1.995-5.786 1.995-.376 0-.747-.022-1.112-.065 2.062 1.323 4.510 2.093 7.140 2.093 8.570 0 13.255-7.098 13.255-13.254 0-.2-.005-.402-.014-.602.910-.658 1.700-1.477 2.323-2.410z';
   const MOVED_TO_MENU = [
     { key: 'explore', selector: 'a[href="/explore"]' },
     { key: 'chat', selector: 'a[href="/i/chat"]' },
@@ -323,10 +328,12 @@
   // mutation batch.
   const fixes = [
     {
-      // A quiet "twitter-annoyances <version>" label beside the X logo, so it
-      // scrolls away with the header: left of the centered logo in the narrow
-      // (mobile) top bar, right of it in the left nav. The icon-only nav has
-      // no room for the name, so it shows the version under the logo.
+      // The header's X logo drawn as the old Twitter bird, in the logo's own
+      // theme color (black or white), with the script's version in small text
+      // vertically centered to its right, so it scrolls away with the header:
+      // the narrow (mobile) top bar's centered logo, or the left nav's. The
+      // bird is a CSS mask over the logo's svg, so it's there from the first
+      // paint and survives x.com re-rendering the logo.
       name: 'version-badge',
       run() {
         const host =
@@ -341,47 +348,70 @@
           // Injected as a plain <script> (e.g. by a proxy), there is no GM_info,
           // but the tag's text still holds the metadata block.
           const version = info?.script?.version ?? scriptTagVersion ?? '?';
-          badge = document.createElement('div');
+          badge = document.createElement('a');
           badge.id = 'ta-version-badge';
-          badge.setAttribute('aria-hidden', 'true');
-          const name = document.createElement('span');
-          name.className = 'ta-version-name';
-          name.textContent = 'twitter-annoyances ';
-          badge.append(name, version);
+          badge.href = REPO_URL;
+          badge.target = '_blank';
+          badge.rel = 'noopener';
+          badge.setAttribute('aria-label', `twitter-annoyances ${version} on GitHub`);
+          badge.textContent = version;
+          // Keep the tap from x.com's header (scroll to top, the logo link).
+          for (const type of ['click', 'pointerdown', 'touchstart']) {
+            badge.addEventListener(type, (e) => e.stopPropagation());
+          }
         }
         host.append(badge);
       },
       css: `
+        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg:has(path[d^="${X_LOGO_PATH_PREFIX}"]) {
+          background-color: currentColor;
+          -webkit-mask: url("data:image/svg+xml,${encodeURIComponent(
+            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${BIRD_PATH}"/></svg>`,
+          )}") center / contain no-repeat;
+          mask: url("data:image/svg+xml,${encodeURIComponent(
+            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${BIRD_PATH}"/></svg>`,
+          )}") center / contain no-repeat;
+        }
+        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg path[d^="${X_LOGO_PATH_PREFIX}"] {
+          visibility: hidden;
+        }
+        /* A link to the script's repository. The padding is a bigger tap
+           target around the small text; the offsets below account for it. */
         #ta-version-badge {
           position: absolute;
-          pointer-events: none;
+          z-index: 1;
+          padding: 10px 6px;
           color: rgb(113 118 123);
           font: 10px/1 -apple-system, system-ui, sans-serif;
           white-space: nowrap;
+          text-decoration: none;
         }
-        /* Left of the centered logo, in the avatar-and-logo row. */
+        #ta-version-badge:hover {
+          text-decoration: underline;
+        }
+        /* Right of the centered logo, in the avatar-and-logo row. */
         [data-testid="TopNavBar"] > #ta-version-badge {
           top: 25px;
-          right: calc(50% + 20px);
+          left: calc(50% + 12px);
           transform: translateY(-50%);
         }
         ${NAV_COLUMN} h1:has(> #ta-version-badge) {
           position: relative;
         }
+        /* Just right of the bird, which is drawn 28px wide in the middle of
+           the logo's box. */
         ${NAV_COLUMN} h1 > #ta-version-badge {
           top: 50%;
-          left: 56px;
+          left: calc(50% + 11px);
           transform: translateY(-50%);
         }
-        /* Icon-only nav: its links have no label element. NAV starts with
-           "header", which can't match inside the header's own :has(). */
-        ${NAV_COLUMN}:not(:has(${WIDE_NAV_LABEL})) h1 > #ta-version-badge {
-          top: calc(100% - 4px);
+        /* The icon-only nav is too narrow for it beside the bird, so it goes
+           under it. That nav's links have no label element. (NAV starts with
+           "header", which can't match inside the header's own :has().) */
+        ${NAV_COLUMN}:not(:has(nav[role="navigation"] > a[data-testid="AppTabBar_Profile_Link"] div[dir])) h1 > #ta-version-badge {
+          top: calc(100% - 14px);
           left: 50%;
           transform: translateX(-50%);
-        }
-        ${NAV_COLUMN}:not(:has(${WIDE_NAV_LABEL})) .ta-version-name {
-          display: none;
         }`,
     },
     {

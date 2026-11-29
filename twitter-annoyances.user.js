@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.31
+// @version      0.1.33
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1383,11 +1383,14 @@
           return m && { url: `${m[1]}?format=${m[2]}&name=orig`, ext: m[2] };
         };
 
-        const postIdOf = (article) =>
+        // A post's account and ID, from its timestamp's link
+        // (/account/status/id).
+        const permalinkOf = (article) =>
           [...article.querySelectorAll('a[href*="/status/"]')]
             .find((a) => a.querySelector('time'))
             ?.getAttribute('href')
-            .match(/\/status\/(\d+)/)?.[1];
+            .match(/^\/([^/]+)\/status\/(\d+)/);
+        const postIdOf = (article) => permalinkOf(article)?.[2];
 
         // What a button saves: from x.com's data when it has been seen, or
         // else the post's photos on the page (videos need the data).
@@ -1410,7 +1413,9 @@
             items = known?.items.filter(Boolean) ?? [];
             if (!items.length) items = [...article.querySelectorAll('[data-testid="tweetPhoto"] img')].map(origOf).filter(Boolean);
           }
-          const author = known?.author ?? location.pathname.split('/')[1];
+          // The viewer's URL starts with the post's account; a post in a
+          // timeline names it in its own link.
+          const author = known?.author ?? (viewer ? location.pathname.split('/')[1] : permalinkOf(article)?.[1]);
           const shownText = article?.querySelector('[data-testid="tweetText"]')?.innerText.trim() ?? '';
           const text = known?.text ?? shownText;
           const hashtags = known?.hashtags ?? [...shownText.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]);
@@ -1787,6 +1792,30 @@
           shareItem.before(item);
         };
 
+        // D saves, like clicking Save: the media viewer's item, else the post
+        // x.com's j/k keys have focused, else a post page's own post. Not
+        // as the second key of x.com's g + d and a + d shortcuts.
+        let lastKey = { key: '', at: 0 };
+        addEventListener('keydown', (e) => {
+          const previous = lastKey;
+          lastKey = { key: e.key, at: e.timeStamp };
+          if (e.key !== 'd' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]')) return;
+          if ((previous.key === 'g' || previous.key === 'a') && e.timeStamp - previous.at < 1500) return;
+          const [, viewerId] = location.pathname.match(VIEWER) ?? [];
+          const postId = location.pathname.match(/^\/[^/]+\/status\/(\d+)$/)?.[1];
+          const article =
+            document.activeElement?.closest('article') ??
+            (postId && [...document.querySelectorAll('article')].find((a) => postIdOf(a) === postId));
+          const button = viewerId
+            ? document.querySelector('[data-ta-save-scope="viewer"] [data-testid="ta-save"]')
+            : article?.querySelector('[data-testid="ta-save"]');
+          if (!button) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          save(button);
+        }, true);
+
         // Only posts with something to save: media x.com's data describes,
         // or photos on the page. (A live broadcast shows a video player but
         // has no file.)
@@ -1814,6 +1843,20 @@
           }
         }
         for (const item of document.querySelectorAll('[data-ta-save-scope]')) this.keepBeforeShare(item);
+        // The D shortcut in x.com's keyboard shortcuts dialog (?), after
+        // Share post (s): a copy of that row.
+        if (location.pathname === '/i/keyboard_shortcuts' && !document.querySelector('[data-ta-shortcut]')) {
+          const share = [...document.querySelectorAll('[role="dialog"] [role="row"]')].find(
+            (row) => row.children[1]?.textContent.trim() === 's',
+          );
+          if (share?.children[1].firstElementChild) {
+            const row = share.cloneNode(true);
+            row.dataset.taShortcut = '';
+            (row.children[0].querySelector('span') ?? row.children[0]).textContent = 'Save media';
+            row.children[1].firstElementChild.textContent = 'd';
+            share.after(row);
+          }
+        }
       },
       css: `
         [data-testid="ta-save"][data-ta-state="busy"] {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.29
+// @version      0.1.30
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1657,17 +1657,14 @@
             for (const tag of what.hashtags) {
               if (!keywords.some((k) => k.toLowerCase() === tag.toLowerCase())) keywords.push(tag);
             }
-            const meta = {
-              posted,
-              title: `@${what.author}`,
-              caption: what.text ? `${what.text}\n\n${source}` : source,
-              keywords,
-              source,
-            };
+            const caption = what.text ? `${what.text}\n\n${source}` : source;
+            // The title repeats the file name, since saving to Photos on a
+            // phone renames the file.
             const fetched = await Promise.all(
               what.items.map((item) => {
                 const mediaId = new URL(item.url).pathname.split('/').pop().replace(/\.\w+$/, '');
-                return fetchFile(item, `[twitter] ${what.author}—${date}—${what.id}—${mediaId}`, meta);
+                const name = `[twitter] ${what.author}—${date}—${what.id}—${mediaId}`;
+                return fetchFile(item, name, { posted, title: name, caption, keywords, source });
               }),
             );
             if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: fetched })) {

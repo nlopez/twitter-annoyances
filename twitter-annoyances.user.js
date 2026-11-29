@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.12
+// @version      0.1.19
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -40,9 +40,33 @@
     pageWindow.dispatchEvent(new pageWindow.PopStateEvent('popstate', init));
   };
 
-  // The current profile Media tab's items, in grid order (see
-  // swipe-through-profile-media).
-  const profileMedia = { key: '', hrefs: [] };
+  // Profile Media tab items in grid order, one per post, by "handle|filter"
+  // (filled from x.com's timeline pages; see swipe-through-profile-media).
+  const mediaLists = new Map();
+  const mediaList = (handle, filter) => {
+    const key = `${handle.toLowerCase()}|${filter === 'video' ? 'video' : 'photo'}`;
+    if (!mediaLists.has(key)) mediaLists.set(key, []);
+    return mediaLists.get(key);
+  };
+
+  // How many photos and videos each post in those lists has, and the link to
+  // its last one, by post ID.
+  const postMediaCounts = new Map();
+  const postLastMedia = new Map();
+
+  // The Media tab last shown: its URL and its list. busy while a swipe moves
+  // between items, so the progress line doesn't flicker in between.
+  const profileMedia = { key: '', hrefs: [], busy: false };
+
+  // Called as (operation name, xhr) when one of x.com's own GraphQL requests
+  // finishes; explain-rate-limit-errors wraps XMLHttpRequest for them.
+  const graphqlListeners = [];
+
+  // Profiles x.com has loaded, by lowercase handle: { mediaTweets, joined }.
+  const profiles = new Map();
+
+  // When a post was made, from its ID (a Twitter snowflake).
+  const postTime = (id) => Number((BigInt(id) >> 22n) + 1288834974657n);
 
   // Navigate inside x.com's single-page app without a full reload.
   const spaNavigate = (path) => {
@@ -729,47 +753,140 @@
       // through that tab's items, not just the photos of one post. The viewer
       // replaces the grid (in the narrow layout), so the grid's order is
       // recorded while it's on screen. Each step replaces the history entry,
-      // so closing the viewer still returns to the grid.
+      // so closing the viewer still returns to the grid. Within a multi-photo
+      // post x.com's own carousel handles the swipe; past its first or last
+      // photo, the photo follows the finger and slides out, and the next
+      // item slides in, like the carousel's own transition.
       name: 'swipe-through-profile-media',
       init() {
-        const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/\d+$/;
-        let start = null;
-        addEventListener('touchstart', (e) => {
-          start =
-            e.touches.length === 1 && VIEWER.test(location.pathname) && (visualViewport?.scale ?? 1) <= 1
-              ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp }
-              : null;
-        }, { passive: true, capture: true });
-        addEventListener('touchmove', (e) => {
-          if (e.touches.length > 1) start = null; // pinch zoom
-        }, { passive: true, capture: true });
-        addEventListener('touchend', (e) => {
-          if (!start) return;
-          const dx = e.changedTouches[0].clientX - start.x;
-          const dy = e.changedTouches[0].clientY - start.y;
-          const quick = e.timeStamp - start.t < 800;
-          start = null;
-          if (!quick || Math.abs(dx) < 60 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+        // The grid's items, in order, from the timeline pages x.com loads for
+        // it: one per post, linking to its first photo or video. (The grid
+        // itself only renders tiles near the screen, so reading it leaves
+        // gaps.) A first page clears the cache and starts the list over.
+        const TIMELINES = { UserPhotoTimeline: 'photo', UserVideoTimeline: 'video' };
+        graphqlListeners.push((op, xhr) => {
+          if (!TIMELINES[op] || xhr.status !== 200) return;
+          const json = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+          const instructions = json?.data?.user?.result?.timeline?.timeline?.instructions ?? [];
+          const hrefs = instructions
+            .flatMap((i) => [...(i.entries ?? []).flatMap((e) => e.content?.items ?? []), ...(i.moduleItems ?? [])])
+            .flatMap((it) => {
+              const r = it.item?.itemContent?.tweet_results?.result;
+              const tweet = r?.tweet ?? r;
+              const media = tweet?.legacy?.extended_entities?.media ?? [];
+              if (tweet?.rest_id) {
+                postMediaCounts.set(tweet.rest_id, media.length);
+                const last = media.at(-1)?.expanded_url?.replace(/^https?:\/\/[^/]+/, '');
+                if (last) postLastMedia.set(tweet.rest_id, last);
+              }
+              const path = media[0]?.expanded_url?.replace(/^https?:\/\/[^/]+/, '');
+              return path && /^\/[^/]+\/status\/\d+\/(?:photo|video)\/\d+$/.test(path) ? [path] : [];
+            });
+          if (!hrefs.length) return;
+          const list = mediaList(hrefs[0].split('/')[1], TIMELINES[op]);
+          if (instructions.some((i) => i.type === 'TimelineClearCache')) list.length = 0;
+          for (const href of hrefs) if (!list.includes(href)) list.push(href);
+        });
+
+        const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/(\d+)$/;
+        const SLIDE_MS = 220;
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        // The element to move: the on-screen slide's wrapper around x.com's
+        // swipe-to-dismiss layer, so vertical dismissal keeps its own
+        // transform. A carousel renders only the slides next to the shown
+        // one, so it's found by position, not by index. Ignores a shift this
+        // script applied (taShift), since x.com may reuse a slid-out element
+        // for the next post.
+        const shownSlide = () =>
+          [...document.querySelectorAll('[data-testid="swipe-to-dismiss"]')]
+            .map((s) => s.parentElement)
+            .find((el) => {
+              const left = el.getBoundingClientRect().left - Number(el.dataset.taShift ?? 0);
+              return Math.abs(left) < innerWidth / 2;
+            });
+
+        // Where a swipe in this direction goes, or null when x.com's carousel
+        // still has a photo that way, or the list has nothing that way.
+        const stepFor = (forward) => {
           const path = location.pathname;
-          const id = path.match(VIEWER)?.[1];
+          const [, id, index] = path.match(VIEWER) ?? [];
+          if (!id || loading) return null;
+          const n = Number(index);
+          const count = postMediaCounts.get(id) ?? 1;
+          if (forward ? n < count : n > 1) return null;
           const items = profileMedia.hrefs;
           // The post's first or last item, so a multi-photo post is crossed
-          // in one step once its own swiping runs out.
-          const forward = dx < 0;
+          // in one step.
           const at = forward
             ? items.findLastIndex((h) => h.match(VIEWER)?.[1] === id)
             : items.findIndex((h) => h.match(VIEWER)?.[1] === id);
-          if (at < 0) return;
-          const next = items[at + (forward ? 1 : -1)];
+          if (at < 0) return null;
+          let next = items[at + (forward ? 1 : -1)];
+          // Back into a multi-photo post lands on its last photo, as its own
+          // carousel would.
+          if (next && !forward) next = postLastMedia.get(next.match(VIEWER)?.[1]) ?? next;
           // Past the last loaded item, load more of the grid first.
-          if (!next && !(forward && at === items.length - 1)) return;
-          // Leave swipes inside a multi-photo post to x.com: only step when
-          // its own swipe didn't change the URL.
-          setTimeout(() => {
-            if (location.pathname !== path || loading) return;
-            if (next) go(next);
-            else loadMoreThen(path, at);
-          }, 350);
+          if (!next && !(forward && at === items.length - 1)) return null;
+          const slide = shownSlide();
+          return slide && { path, at, next, forward, slide };
+        };
+
+        // x is a CSS length in px or vw, or 0 to clear.
+        const place = (el, x, ms = 0) => {
+          el.style.transition = ms ? `transform ${ms}ms ease-out` : 'none';
+          el.style.transform = x ? `translateX(${x})` : '';
+          const px = !x ? 0 : x.endsWith('vw') ? (parseFloat(x) * innerWidth) / 100 : parseFloat(x);
+          if (px) el.dataset.taShift = String(px);
+          else delete el.dataset.taShift;
+        };
+
+        let drag = null;
+        addEventListener('touchstart', (e) => {
+          drag =
+            e.touches.length === 1 && VIEWER.test(location.pathname) && (visualViewport?.scale ?? 1) <= 1
+              ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp, step: undefined }
+              : null;
+        }, { passive: true, capture: true });
+
+        addEventListener('touchmove', (e) => {
+          if (!drag) return;
+          if (e.touches.length > 1) {
+            // Pinch zoom.
+            if (drag.step) place(drag.step.slide, 0, SLIDE_MS);
+            drag = null;
+            return;
+          }
+          const dx = e.touches[0].clientX - drag.x;
+          const dy = e.touches[0].clientY - drag.y;
+          if (drag.step === undefined) {
+            // Decide once whether this is a horizontal swipe that's ours.
+            if (Math.abs(dx) > 10 && Math.abs(dx) > 1.5 * Math.abs(dy)) drag.step = stepFor(dx < 0);
+            else if (Math.abs(dy) > 10) drag.step = null;
+          }
+          // Follow the finger, but not back past the start.
+          if (drag.step) place(drag.step.slide, `${drag.step.forward ? Math.min(dx, 0) : Math.max(dx, 0)}px`);
+        }, { passive: true, capture: true });
+
+        addEventListener('touchend', (e) => {
+          const step = drag?.step;
+          if (!step) {
+            drag = null;
+            return;
+          }
+          const dx = e.changedTouches[0].clientX - drag.x;
+          const fast = Math.abs(dx) / Math.max(e.timeStamp - drag.t, 1) > 0.4;
+          drag = null;
+          if ((step.forward ? dx > -60 : dx < 60) && !(fast && Math.abs(dx) > 20)) {
+            place(step.slide, 0, SLIDE_MS); // not far enough: back into place
+            return;
+          }
+          advance(step);
+        }, { passive: true, capture: true });
+
+        addEventListener('touchcancel', () => {
+          if (drag?.step) place(drag.step.slide, 0, SLIDE_MS);
+          drag = null;
         }, { passive: true, capture: true });
 
         const go = (href) => {
@@ -777,28 +894,72 @@
           firePopstate();
         };
 
+        // Slide out, open the next item (loading more first if needed), and
+        // slide its photo in from the other side once it renders.
+        const advance = async ({ path, at, next, forward, slide }) => {
+          profileMedia.busy = true;
+          try {
+            place(slide, forward ? '-100vw' : '100vw', SLIDE_MS);
+            await wait(SLIDE_MS);
+            const target = next ?? (await loadMore(path, at));
+            const media = (el) => {
+              const m = el?.querySelector('img, video');
+              return m && (m.currentSrc || m.src || m.poster);
+            };
+            const outgoing = media(slide);
+            go(target);
+            let incoming;
+            for (let waited = 0; waited < 2000; waited += 50) {
+              // The new post's slide, once rendered: another element, or the
+              // same one (reused) showing other media.
+              const shown = location.pathname === target && shownSlide();
+              if (shown && (shown !== slide || media(shown) !== outgoing)) incoming = shown;
+              if (incoming) break;
+              await wait(50);
+            }
+            // x.com may reuse the slid-out element for the new item.
+            if (incoming !== slide) place(slide, 0);
+            document.getElementById('ta-media-loading')?.remove();
+            if (!incoming) return;
+            place(incoming, target === path ? (forward ? '-100vw' : '100vw') : forward ? '100vw' : '-100vw');
+            incoming.getBoundingClientRect(); // start from there
+            place(incoming, 0, SLIDE_MS);
+            await wait(SLIDE_MS);
+            incoming.style.transition = '';
+          } finally {
+            profileMedia.busy = false;
+          }
+        };
+
         // The narrow layout unmounts the grid behind the viewer, so briefly
         // return to it under a cover, scroll it to the bottom until x.com
-        // loads more items, then open the next one. If nothing more loads
-        // (the end of the media), go back to where the swipe started.
+        // loads more items, and return the next one. If nothing more loads
+        // (the end of the media), return where the swipe started.
         let loading = false;
-        const loadMoreThen = async (from, at) => {
+        const loadMore = async (from, at) => {
           loading = true;
           const cover = document.createElement('div');
           cover.id = 'ta-media-loading';
           cover.textContent = '…';
           document.body.append(cover);
-          const known = profileMedia.hrefs.length;
+          const list = profileMedia.hrefs;
+          const known = list.length;
           try {
             go(profileMedia.key);
-            for (let waited = 0; waited < 8000 && profileMedia.hrefs.length === known; waited += 300) {
-              scrollTo(0, document.documentElement.scrollHeight);
-              await new Promise((resolve) => setTimeout(resolve, 300));
+            await wait(100);
+            // Like someone scrolling: stop just short of the bottom, then
+            // creep down until x.com fetches one more page. Jumping straight
+            // to the bottom leaves blank space that makes it fetch page after
+            // page. Opening the next item then unmounts the grid, which stops
+            // any further fetching.
+            scrollTo(0, document.documentElement.scrollHeight - 2 * innerHeight);
+            for (let waited = 0; waited < 8000 && list.length === known; waited += 300) {
+              await wait(300);
+              if (list.length === known) scrollBy(0, innerHeight / 2);
             }
-            go(profileMedia.hrefs[at + 1] ?? from);
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            return list[at + 1] ?? from;
           } finally {
-            cover.remove();
+            // The cover comes off when the next item slides in (advance).
             loading = false;
           }
         };
@@ -816,26 +977,138 @@
           font: 24px/1 -apple-system, system-ui, sans-serif;
         }`,
       run() {
-        if (!/^\/[^/]+\/media$/.test(location.pathname)) return;
-        const key = location.pathname + location.search;
-        if (profileMedia.key !== key) Object.assign(profileMedia, { key, hrefs: [] });
-        // The grid only renders what's near the screen, so merge what's in
-        // the DOM into the list kept so far, in grid order.
-        const { hrefs } = profileMedia;
-        const onScreen = [...document.querySelectorAll('[data-testid="primaryColumn"] a[href*="/status/"]')]
-          .map((a) => a.getAttribute('href'))
-          .filter((href) => /\/status\/\d+\/(?:photo|video)\/\d+$/.test(href));
-        // New items go just after the known item before them; ones above
-        // every known item go just before the first; and with no known item
-        // on screen at all (a jump down the grid), at the end.
-        const firstKnown = onScreen.findIndex((href) => hrefs.includes(href));
-        let after = firstKnown < 0 ? hrefs.length - 1 : hrefs.indexOf(onScreen[firstKnown]) - 1;
-        for (const href of onScreen) {
-          const i = hrefs.indexOf(href);
-          if (i >= 0) after = i;
-          else hrefs.splice(++after, 0, href);
-        }
+        const m = location.pathname.match(/^\/([^/]+)\/media$/);
+        if (!m) return;
+        profileMedia.key = location.pathname + location.search;
+        profileMedia.hrefs = mediaList(m[1], new URLSearchParams(location.search).get('filter'));
       },
+    },
+    {
+      // A thin line along the top of the media viewer's action bar (reply,
+      // repost, like…), when opened from a profile's Media tab, showing how
+      // far back in the profile's history the shown post is: from the newest
+      // post in the tab (empty) to the day they joined (full). With it, the
+      // item's place in the tab out of the profile's posts with media (photos
+      // and videos together, so on one filter it stops short): below the bar
+      // where there's a home indicator strip, otherwise above the line. Both
+      // read from the profile x.com loads. Kept in the action bar so it never
+      // covers the photo.
+      name: 'media-viewer-progress',
+      init() {
+        graphqlListeners.push((op, xhr) => {
+          if (op !== 'UserByScreenName' || xhr.status !== 200) return;
+          const json = xhr.responseType === 'json' ? xhr.response : JSON.parse(xhr.responseText);
+          const user = json?.data?.user?.result;
+          const handle = user?.core?.screen_name;
+          if (!handle) return;
+          profiles.set(handle.toLowerCase(), {
+            mediaTweets: user.tweet_counts?.media_tweets,
+            joined: Date.parse(user.core.created_at),
+          });
+        });
+      },
+      run() {
+        const id = location.pathname.match(/^\/([^/]+)\/status\/(\d+)\/(?:photo|video)\/\d+$/)?.[2];
+        const items = profileMedia.hrefs;
+        const at = id ? items.findIndex((h) => h.includes(`/status/${id}/`)) : -1;
+        const profile = profiles.get(profileMedia.key.split('/')[1]?.toLowerCase());
+        if (at < 0 || !profile || Number.isNaN(profile.joined)) {
+          // Kept through a swipe, which passes through moments without a
+          // viewer (loading more briefly shows the grid); otherwise removed
+          // after a moment, so a stray in-between render can't flicker it.
+          if (this.bar?.isConnected && !profileMedia.busy && !this.removal) {
+            this.removal = setTimeout(() => {
+              this.removal = null;
+              if (!profileMedia.busy) this.bar?.remove();
+            }, 600);
+          }
+          return;
+        }
+        clearTimeout(this.removal);
+        this.removal = null;
+
+        // The viewer's action bar: the bottom group holding Reply, widened
+        // to the full-width row around it.
+        const group = [...document.querySelectorAll('[role="group"]')].find(
+          (g) => g.querySelector('[data-testid="reply"]') && g.getBoundingClientRect().top > innerHeight / 2,
+        );
+        let host = group;
+        while (host && host.getBoundingClientRect().width < innerWidth - 1) host = host.parentElement;
+        if (!host) return;
+
+        // One element for the viewer's whole life, moved into whichever
+        // action bar x.com renders, so it never restarts or blinks.
+        const fresh = !this.bar;
+        if (fresh) {
+          this.bar = document.createElement('div');
+          this.bar.id = 'ta-media-progress';
+          this.bar.setAttribute('aria-hidden', 'true');
+          this.bar.innerHTML = '<div class="ta-fill"></div><div class="ta-count"></div>';
+          // The count goes in the home indicator strip below the bar when
+          // there is one (12px or more), otherwise just above the line.
+          const probe = document.createElement('div');
+          probe.style.cssText = 'position:fixed;visibility:hidden;height:env(safe-area-inset-bottom)';
+          document.body.append(probe);
+          this.bar.classList.toggle('ta-count-below', probe.getBoundingClientRect().height >= 12);
+          probe.remove();
+        }
+        const bar = this.bar;
+        if (bar.parentElement !== host) {
+          host.append(bar);
+          const below = group.getBoundingClientRect().bottom - host.getBoundingClientRect().top + 6;
+          bar.style.setProperty('--ta-below-icons', `${below}px`);
+        }
+        const newest = postTime(items[0].match(/\/status\/(\d+)\//)[1]);
+        const span = newest - profile.joined;
+        const back = span > 0 ? (newest - postTime(id)) / span : 0;
+        const fill = bar.querySelector('.ta-fill');
+        const width = `${Math.min(Math.max(back, 0), 1) * 100}%`;
+        if (fill.style.width !== width) {
+          // A new line starts at its place instead of growing from nothing.
+          if (fresh) fill.style.transition = 'none';
+          fill.style.width = width;
+          if (fresh) {
+            fill.getBoundingClientRect();
+            fill.style.transition = '';
+          }
+        }
+        // Posts are counted, so a multi-photo post adds which of its photos.
+        const index = location.pathname.match(/\/(\d+)$/)[1];
+        const photos = postMediaCounts.get(id) ?? 1;
+        const count = bar.querySelector('.ta-count');
+        const text = `${(at + 1).toLocaleString()}${photos > 1 ? ` (${index}/${photos})` : ''} / ${
+          profile.mediaTweets?.toLocaleString() ?? '?'
+        }`;
+        if (count.textContent !== text) count.textContent = text;
+      },
+      css: `
+        #ta-media-progress {
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 2px;
+          pointer-events: none;
+          background: rgb(255 255 255 / 0.15);
+        }
+        #ta-media-progress .ta-fill {
+          height: 100%;
+          background: rgb(29 155 240);
+          transition: width 220ms ease-out;
+        }
+        #ta-media-progress .ta-count {
+          position: absolute;
+          bottom: 4px;
+          left: 50%;
+          transform: translateX(-50%);
+          color: rgb(255 255 255 / 0.55);
+          font: 10px/1 -apple-system, system-ui, sans-serif;
+          white-space: nowrap;
+        }
+        #ta-media-progress.ta-count-below .ta-count {
+          bottom: auto;
+          top: var(--ta-below-icons);
+        }`,
     },
     {
       // x.com shows only "Something went wrong" when it rate-limits a request.
@@ -853,6 +1126,13 @@
           this.addEventListener('loadend', () => {
             const op = urls.get(this)?.match(/\/i\/api\/graphql\/[^/]+\/([^/?]+)/)?.[1];
             if (!op) return;
+            for (const listener of graphqlListeners) {
+              try {
+                listener(op, this);
+              } catch (err) {
+                console.error('[twitter-annoyances] graphql listener:', err);
+              }
+            }
             if (this.status === 429) {
               rateLimits.set(op, {
                 limit: this.getResponseHeader('x-rate-limit-limit') ?? '?',

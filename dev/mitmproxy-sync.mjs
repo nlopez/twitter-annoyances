@@ -7,7 +7,8 @@
 //   node dev/mitmproxy-sync.mjs --once    push once and exit
 //   node dev/mitmproxy-sync.mjs --stop    remove the copy, so the proxy uses GitHub again
 //
-// Uses the current kubectl context. The copy is lost when the pod restarts.
+// Uses the current kubectl context, or X_CONNECTOR_CONTEXT when set (e.g. one
+// that may exec into pods). The copy is lost when the pod restarts.
 
 import { spawn } from 'node:child_process';
 import { readFileSync, watch } from 'node:fs';
@@ -20,12 +21,13 @@ const NAMESPACE = 'x-connector';
 const POD = process.env.X_CONNECTOR_POD ?? 'x-connector-0';
 const CONTAINER = 'mitmproxy';
 const TARGET = '/dev-userscript/twitter-annoyances.user.js';
+const CONTEXT = process.env.X_CONNECTOR_CONTEXT ? ['--context', process.env.X_CONNECTOR_CONTEXT] : [];
 
 const podShell = (command, input) =>
   new Promise((resolvePromise, reject) => {
     const child = spawn(
       'kubectl',
-      ['exec', '-i', '-n', NAMESPACE, POD, '-c', CONTAINER, '--', 'sh', '-c', command],
+      [...CONTEXT, 'exec', '-i', '-n', NAMESPACE, POD, '-c', CONTAINER, '--', 'sh', '-c', command],
       { stdio: ['pipe', 'inherit', 'inherit'] },
     );
     child.on('error', reject);

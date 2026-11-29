@@ -45,7 +45,7 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 ### Behavior
 
 - Opens a profile's Media tab on Photos instead of Videos.
-- In the media viewer opened from a profile's Media tab, swiping left or right moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded.
+- In the media viewer opened from a profile's Media tab, swiping left or right moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded. A thin line at the top shows how far back in their history the post is, from their newest post to the day they joined, with the item's place in the tab out of their posts with media.
 - Adds the rate-limit reset time to "Something went wrong" errors.
 - Strips share tracking params from copied and shared links, and from the address bar when you open one.
 
@@ -71,7 +71,7 @@ node dev/mitmproxy-sync.mjs          # push now and on every save
 node dev/mitmproxy-sync.mjs --stop   # remove the local copy, so the proxy uses GitHub again
 ```
 
-Each save reaches the phone at its next page load; the badge shows the version that loaded. It uses the current kubectl context, and every device the proxy serves gets the local copy until `--stop` or a pod restart.
+Each save reaches the phone at its next page load; the badge shows the version that loaded. It uses the current kubectl context, or `X_CONNECTOR_CONTEXT` if set to one that can exec into the pod, and every device the proxy serves gets the local copy until `--stop` or a pod restart.
 
 ### Firefox content mode
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.27
+// @version      0.1.28
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1300,46 +1300,46 @@
         }`,
     },
     {
-      // As a home screen web app on a tablet, start the page below the status
-      // bar. x.com's viewport asks to be drawn under it (viewport-fit=cover),
-      // and while its phone layout pads for that, its wide layout doesn't, so
-      // iOS fades its header and sidebar under the status bar. Phones and
-      // browser tabs keep x.com's viewport.
-      name: 'tablet-web-app-below-status-bar',
-      init() {
+      // In an iOS home screen web app, WebKit blurs the page under the status
+      // bar unless a fixed or sticky element at least 90% of the viewport
+      // wide is at the top centre, in which case it paints that element's
+      // colour behind the status bar instead. x.com's narrow layout has such
+      // a top bar; its wide layout's widest top element is the main column's
+      // header, which is too narrow. So add a full-width strip in the page's
+      // background colour, declared but not painted (background-clip: text),
+      // that taps pass through. (Rules, with WebKit source links:
+      // https://github.com/rexdotsh/ios-pwa-top-blur.) On iPad WebKit keeps a
+      // hard edge regardless, but the strip makes it the page's colour.
+      name: 'web-app-top-edge',
+      run() {
         const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-        const tablet = Math.min(screen.width, screen.height) >= 600;
-        if (!standalone || !tablet) return;
-        const fix = (meta) => {
-          const content = meta.getAttribute('content') ?? '';
-          if (/viewport-fit\s*=\s*cover/.test(content)) {
-            meta.setAttribute('content', content.replace(/,?\s*viewport-fit\s*=\s*cover/, ''));
-          }
-        };
-        // At document-start the head may not be parsed yet, and x.com may
-        // rewrite the tag later, so watch the head once it exists.
-        const watchHead = (head) => {
-          const check = () => {
-            const meta = head.querySelector('meta[name="viewport"]');
-            if (meta) fix(meta);
-          };
-          check();
-          new MutationObserver(check).observe(head, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['content'],
-          });
-        };
-        if (document.head) watchHead(document.head);
-        else {
-          new MutationObserver((_, obs) => {
-            if (!document.head) return;
-            obs.disconnect();
-            watchHead(document.head);
-          }).observe(document, { childList: true, subtree: true });
+        const narrow = !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]');
+        let strip = document.getElementById('ta-top-edge');
+        if (!standalone || narrow) {
+          strip?.remove();
+          return;
         }
+        if (!strip) {
+          strip = document.createElement('div');
+          strip.id = 'ta-top-edge';
+          strip.setAttribute('aria-hidden', 'true');
+          document.body.append(strip);
+        }
+        const color = getComputedStyle(document.body).backgroundColor;
+        if (strip.style.backgroundColor !== color) strip.style.backgroundColor = color;
       },
+      css: `
+        #ta-top-edge {
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 11px;
+          z-index: 2147483647;
+          pointer-events: none;
+          -webkit-background-clip: text;
+          background-clip: text;
+        }`,
     },
     {
       // Space a post's and the media viewer's action bar buttons evenly. x.com

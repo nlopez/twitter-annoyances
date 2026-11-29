@@ -46,7 +46,8 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 ### Behavior
 
 - Adds a Save button before Share on posts with photos or videos, and in the media viewer: it saves them at full size (photos at their original size, videos and GIFs as their best MP4). A post's button saves all its media; the viewer's saves the one shown. Files are named `account-YYYYMMDD-HHMMSS-postid` and carry the posted time in their metadata (EXIF for JPEGs, the MP4 creation time for videos), so photo apps file them under when they were posted. On a phone it opens the share sheet, so you can save to Photos; elsewhere it downloads the files.
-- Spaces the action bar buttons evenly, and, as a home screen web app on a tablet, starts the page below the status bar.
+- Spaces the action bar buttons evenly.
+- In an iOS home screen web app's wide layout, gives WebKit a full-width (invisible) top edge in the page's colour, so the status bar shows that colour instead of blurring the page under it.
 - Opens a profile's Media tab on Photos instead of Videos.
 - In the media viewer opened from a profile's Media tab, swiping left or right (or, with a keyboard and mouse, the arrow keys and the arrow buttons by the photo) moves to the next or previous item in that tab, past the end of a post's own photos, loading more of the tab when you reach the end of what's loaded. A thin line at the top shows how far back in their history the post is, from their newest post to the day they joined, with the item's place in the tab out of their posts with media.
 - Adds the rate-limit reset time to "Something went wrong" errors.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.21
+// @version      0.1.22
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -801,8 +801,27 @@
         });
 
         const VIEWER = /^\/[^/]+\/status\/(\d+)\/(?:photo|video)\/(\d+)$/;
-        const SLIDE_MS = 220;
         const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        // Matches x.com's carousel between photos of one post, measured: an
+        // exponential settle, 1 - e^(-t/τ), with τ ≈ 95ms in the wide
+        // layout's modal and 140ms in the narrow layout. (Its animation runs
+        // in x.com's own code, and its carousel only holds the current post,
+        // so it can't be reused.) The next post's photo only exists once it's
+        // opened, so the shown one leaves quickly, at the carousel's opening
+        // speed, and the new one comes in on the settle, over 5τ.
+        const EASE = CSS.supports('transition-timing-function', 'linear(0, 1)')
+          ? `linear(${Array.from({ length: 21 }, (_, i) => ((1 - Math.exp(-i / 4)) / (1 - Math.exp(-5))).toFixed(3)).join(', ')})`
+          : 'cubic-bezier(0.15, 0.75, 0.35, 1)';
+        // With reduced motion asked for, x.com's carousel switches photos
+        // instantly, and so does this.
+        const narrow = () => !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]');
+        const timing = () =>
+          matchMedia('(prefers-reduced-motion: reduce)').matches
+            ? { out: 0, in: 0, back: 0 }
+            : narrow()
+              ? { out: 120, in: 700, back: 450 }
+              : { out: 90, in: 480, back: 320 };
 
         // The element to move: the on-screen slide's wrapper around x.com's
         // swipe-to-dismiss layer, so vertical dismissal keeps its own
@@ -847,14 +866,15 @@
           return slide && { path, at, next, forward, slide };
         };
 
-        // x is a CSS length in px or vw, or 0 to clear.
-        const place = (el, x, ms = 0) => {
-          el.style.transition = ms ? `transform ${ms}ms ease-out` : 'none';
-          el.style.transform = x ? `translateX(${x})` : '';
-          const px = !x ? 0 : x.endsWith('vw') ? (parseFloat(x) * innerWidth) / 100 : parseFloat(x);
+        // Moves el x pixels sideways (0 clears), over ms with the given
+        // easing. x.com's carousel moves a photo by its pane's width.
+        const place = (el, px, ms = 0, easing = EASE) => {
+          el.style.transition = ms ? `transform ${ms}ms ${easing}` : 'none';
+          el.style.transform = px ? `translateX(${px}px)` : '';
           if (px) el.dataset.taShift = String(px);
           else delete el.dataset.taShift;
         };
+        const paneWidth = (el) => el.getBoundingClientRect().width || innerWidth;
 
         let drag = null;
         addEventListener('touchstart', (e) => {
@@ -868,7 +888,7 @@
           if (!drag) return;
           if (e.touches.length > 1) {
             // Pinch zoom.
-            if (drag.step) place(drag.step.slide, 0, SLIDE_MS);
+            if (drag.step) place(drag.step.slide, 0, timing().back);
             drag = null;
             return;
           }
@@ -880,7 +900,7 @@
             else if (Math.abs(dy) > 10) drag.step = null;
           }
           // Follow the finger, but not back past the start.
-          if (drag.step) place(drag.step.slide, `${drag.step.forward ? Math.min(dx, 0) : Math.max(dx, 0)}px`);
+          if (drag.step) place(drag.step.slide, drag.step.forward ? Math.min(dx, 0) : Math.max(dx, 0));
         }, { passive: true, capture: true });
 
         addEventListener('touchend', (e) => {
@@ -893,14 +913,14 @@
           const fast = Math.abs(dx) / Math.max(e.timeStamp - drag.t, 1) > 0.4;
           drag = null;
           if ((step.forward ? dx > -60 : dx < 60) && !(fast && Math.abs(dx) > 20)) {
-            place(step.slide, 0, SLIDE_MS); // not far enough: back into place
+            place(step.slide, 0, timing().back); // not far enough: back into place
             return;
           }
           advance(step);
         }, { passive: true, capture: true });
 
         addEventListener('touchcancel', () => {
-          if (drag?.step) place(drag.step.slide, 0, SLIDE_MS);
+          if (drag?.step) place(drag.step.slide, 0, timing().back);
           drag = null;
         }, { passive: true, capture: true });
 
@@ -915,9 +935,14 @@
         // slide its photo in from the other side once it renders.
         const advance = async ({ path, at, next, forward, slide }) => {
           profileMedia.busy = true;
+          const ms = timing();
+          const width = paneWidth(slide);
           try {
-            place(slide, forward ? '-100vw' : '100vw', SLIDE_MS);
-            await wait(SLIDE_MS);
+            // Without motion, the shown photo stays until the next replaces it.
+            if (ms.out) {
+              place(slide, forward ? -width : width, ms.out, 'linear');
+              await wait(ms.out);
+            }
             // The viewer's history state, kept through a trip to the grid.
             const viewerState = history.state;
             const target = next ?? (await loadMore(path, at));
@@ -939,11 +964,14 @@
             // x.com may reuse the slid-out element for the new item.
             if (incoming !== slide) place(slide, 0);
             document.getElementById('ta-media-loading')?.remove();
-            if (!incoming) return;
-            place(incoming, target === path ? (forward ? '-100vw' : '100vw') : forward ? '100vw' : '-100vw');
+            if (!incoming || !ms.in) return;
+            // From the side it would come from (or, back where it started,
+            // the side it left by).
+            const from = (target === path) === forward ? -1 : 1;
+            place(incoming, from * paneWidth(incoming));
             incoming.getBoundingClientRect(); // start from there
-            place(incoming, 0, SLIDE_MS);
-            await wait(SLIDE_MS);
+            place(incoming, 0, ms.in);
+            await wait(ms.in);
             incoming.style.transition = '';
           } finally {
             profileMedia.busy = false;

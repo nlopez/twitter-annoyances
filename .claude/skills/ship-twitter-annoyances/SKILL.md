@@ -20,29 +20,27 @@ Work in `~/src/.worktrees/nlopez/twitter-annoyances.<branch>`. Pass that path to
 ## 2. Change
 
 - Each feature is one entry in the `fixes` array: `{ name, css?, init?, run? }`. `init()` runs at document-start, and `run()` runs on load and on every DOM mutation batch.
-- Match x.com elements by `data-testid`, link targets or SVG path prefixes, never by visible text: x.com's labels are localized.
-- Code that patches x.com's own objects (XHR, fetch, prototypes, events) must also work in Firefox content mode. Use `pageWindow`, `toPage`, `toPageObject` and `pageObject`, and call x.com's functions with `Reflect.apply` (see README, "Firefox content mode").
+- Match x.com elements by `data-testid`, link targets or SVG path prefixes rather than visible text, since x.com's labels are localized. When text is the only marker, match every localized form, as `PROMOTED_LABEL` does.
+- Code that patches x.com's own objects (XHR, fetch, prototypes, events) must also work in Firefox content mode. Use `pageWindow`, `toPage`, `toPageObject`, `pageObject` and `firePopstate`, and call x.com's functions with `Reflect.apply` (see README, "Firefox content mode").
 - Comments say why, and only when it isn't obvious.
 
 ## 3. Version and README
 
 - Raise `// @version` by one patch version (`0.1.35` → `0.1.36`), once per shipped commit. The pre-commit hook rejects a userscript change without a raise. Enable the hook once per clone with the two `git config set hook.require-version-bump.*` commands in the README.
 - Describe user-visible changes in the README's "What the userscript does" section, under the matching heading (Navigation; Grok, ads and upsells; Behavior). Write about what the user sees, not about how it's built.
-- For `ublock-filters.txt`, also update its header comments and the README's filter list section.
+- For `ublock-filters.txt`, also update its header comments and the README's "uBlock Origin filter list" section under Install. The filter list has no version; uBlock Origin refetches it every 7 days (`! Expires`).
 
 ## 4. Test
 
 1. Run `node --check twitter-annoyances.user.js`.
-2. **Chromium (Playwright MCP):** run `browser_close`, then `browser_run_code_unsafe` with `page.addInitScript({ path: '<worktree>/twitter-annoyances.user.js' })` followed by `page.goto('https://x.com/home')`. `dev/load.js` does the same with a relative path, which resolves against the main checkout and loads the wrong file. Check that `page.on('pageerror')` reports nothing and that the feature works. Use a different account on each run (memory: vary-test-accounts), and find posts dynamically instead of hardcoding IDs.
+2. **Chromium (the `playwright` MCP server):** run `browser_close`, then `browser_run_code_unsafe` with `page.addInitScript({ path: '<worktree>/twitter-annoyances.user.js' })` followed by `page.goto('https://x.com/home')`. `dev/load.js` does the same with a relative path. That path resolves against the directory the session started in, usually the main checkout, so it loads `main`'s script instead of the worktree's. Check that `page.on('pageerror')` reports nothing and that the feature works. Use a different account on each run (memory: vary-test-accounts), and find posts dynamically instead of hardcoding IDs.
 3. **Firefox content mode:** needed whenever the change patches x.com's objects. From the worktree:
    ```sh
-   npm install --prefix dev          # once per worktree
-   node dev/firefox.mjs login        # once per worktree; the user logs in, then quits Firefox
    node dev/firefox.mjs start
    node dev/firefox.mjs install
    node dev/firefox.mjs run <file>   # default export: async ({ browser, page }) => result
    ```
-   - `.dev/` (the Violentmonkey profile and login) is per worktree, so a new worktree needs the user to run `login` again.
+   - `.dev/` (the Violentmonkey profile and x.com login) and `dev/node_modules/` are gitignored, and the `copy-ignored` post-start hook in the user's worktrunk config copies them from the main checkout into each new worktree. Keep the canonical login in the main checkout. If it's missing or expired, have the user run `npm install --prefix dev` and `node dev/firefox.mjs login` there (log in, then quit Firefox), then create the worktree. A worktree created before that has no login; copy it in with `wt -C <worktree> step copy-ignored`.
    - `start` reuses anything already listening on port 8765. If `install` times out waiting for the Violentmonkey installer, check `curl -s localhost:8765/twitter-annoyances.user.js | grep @version`. A stale `http-server` from another checkout may be serving an old copy. Ask the user before killing it.
    - x.com logs CSP and `ads-api.x.com` CORS errors on its own. Before blaming the change for an error, run the same test with the change disabled.
 4. **iPhone home screen app (optional):** `node dev/mitmproxy-sync.mjs` pushes local edits into the proxy. Run `--stop` afterwards so the proxy goes back to GitHub.
@@ -72,7 +70,7 @@ If `origin/main` has moved, rebase the branch onto it, retest and raise `@versio
 ## 7. Clean up
 
 ```sh
-node <worktree>/dev/firefox.mjs stop          # if the harness is running (run it from the worktree)
+node <worktree>/dev/firefox.mjs stop          # if the harness is running
 git -C ~/src/github.com/nlopez/twitter-annoyances pull -q --ff-only
 wt -C ~/src/github.com/nlopez/twitter-annoyances remove --foreground <branch>
 git -C ~/src/github.com/nlopez/twitter-annoyances push origin --delete <branch>   # if it was pushed

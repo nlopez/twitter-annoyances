@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.34
+// @version      0.1.35
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -309,6 +309,62 @@
       if (props && typeof props === 'object' && 'promotedContent' in props) return !!props.promotedContent;
     }
     return !article.querySelector('time');
+  };
+
+  // End of the "Ad" icon on promoted trends, accounts and Explore heroes.
+  const AD_ICON_PATH_SUFFIX = '10H8.996V8h7v7z';
+  // x.com's localized "Promoted" labels, as uBlock Origin's filters list them.
+  const PROMOTED_LABEL =
+    /Promoted|Gesponsert|Promocionado|Patrocinat|Sponsorisé|Sponsorizzato|Promowane|Promovido|Реклама|Uitgelicht|Sponsorlu|Promotert|Promoveret|Sponsrad|Mainostettu|Sponzorováno|Promovat|Ajánlott|Προωθημένο|Dipromosikan|Được quảng bá|推廣|推广|推薦|推荐|プロモーション|프로모션|ประชาสัมพันธ์|प्रचारित|বিজ্ঞাপিত|تشہیر شدہ|مُروَّج|تبلیغی|מקודם/;
+  const PROMOTED_POST_LABEL = /^(?:Promoted Post|Promowany Post|Post promovat|プロモポスト)$/;
+
+  // Requests uBlock Origin's default lists block on x.com (network errors).
+  const BLOCKED_REQUESTS = [
+    /^https?:\/\/([^/]+\.)?(x|twitter)\.com\/(1\.1\/(attribution|jot)|9\/measurement\/|i\/api\/1\.1\/jot|i\/csp_report|i\/jot|scribe\/|jot\.html|oct\.js)/,
+    /^https?:\/\/([^/]+\.)?(x|twitter)\.com\/(i\/api\/)?1\.1\/graphql\/(app_context|error_log|user_flow)\.json/,
+    /^https?:\/\/([^/]+\.)?(x|twitter)\.com\/[^?#]*\/(log\.json|videoads\/)/,
+    /^https?:\/\/api\.x\.com\/live_pipeline\/events\?/,
+    /^https?:\/\/(t\.e\.x\.com|ads-api\.twitter\.com)[/:]/,
+    /^https?:\/\/ads\.twitter\.com[/:]/,
+    /^https?:\/\/platform\.twitter\.com\/impressions\.js/,
+    /^https?:\/\/abs\.twimg\.com\/responsive-web\/client-web\/loader\.HomeTimelineAdblockNotice/,
+  ];
+  // Requests uBlock Origin answers with an empty success instead (prevent-xhr).
+  const STUBBED_REQUESTS = ['/api/1.1/flow/viewer.json', '/api/1.1/flow/timeline.json', '/api/1.1/graphql/viewer_context.json'];
+  // [URL part, JSON path] pairs from uBlock Origin's json-prune rules for
+  // x.com: timeline entries carrying promoted metadata are removed.
+  const PRUNE_RULES = [
+    ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
+    ['/Home', 'data.*.home_timeline_urt.instructions.[].entries.[-].content.content.promoted_metadata'],
+    ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
+    ['/Search', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].content.content.promoted_metadata'],
+    ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].content.items.[].item.itemContent.promotedMetadata'],
+    ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].content.items.[].item.content.promoted_metadata'],
+    ['/UserTweets', 'data.user.result.timeline_v2.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
+    ['/ImmersiveMedia', 'data.immersiveMedia.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
+  ];
+  // Whether a json-prune path exists in obj, removing the array elements
+  // marked `[-]` that contain the rest of it. `[]` is any element and `*`
+  // any key.
+  const prunePath = (obj, segs) => {
+    if (!segs.length) return true;
+    if (obj === null || typeof obj !== 'object') return false;
+    const [seg, ...rest] = segs;
+    let found = false;
+    if (seg === '[-]') {
+      if (!Array.isArray(obj)) return false;
+      for (let i = obj.length - 1; i >= 0; i--) {
+        if (prunePath(obj[i], rest)) {
+          obj.splice(i, 1);
+          found = true;
+        }
+      }
+      return found;
+    }
+    for (const key of seg === '[]' || seg === '*' ? Object.keys(obj) : [seg]) {
+      if (Object.hasOwn(obj, key) && prunePath(obj[key], rest)) found = true;
+    }
+    return found;
   };
 
   const RETRY_ICON_PATH_PREFIX = 'M12 4c-4.418 0-8 3.58-8 8s3.582 8 8 8c3.806';
@@ -694,6 +750,209 @@
         [data-testid="cellInnerDiv"][data-ta-ad] {
           display: none !important;
         }`,
+    },
+    {
+      // The rest of the x.com ads that uBlock Origin's default lists (uBlock
+      // filters and EasyList) hide: promoted trends, accounts and Explore
+      // heroes (marked by the ad icon), ad placements carrying an impression
+      // pixel, "Promoted Post" modules, and older layouts' ad markup.
+      name: 'hide-ad-placements',
+      css: `
+        div[data-testid="trend"]:has(path[d$="${AD_ICON_PATH_SUFFIX}"]),
+        div[data-testid="UserCell"]:has(path[d$="${AD_ICON_PATH_SUFFIX}"]),
+        div[data-testid="eventHero"]:has(path[d$="${AD_ICON_PATH_SUFFIX}"]),
+        a[href*="src=promoted_trend_click"],
+        a[href*="src=promoted_trend_click"] + div,
+        [data-testid="cellInnerDiv"] > div:has([data-testid$="-impression-pixel"]),
+        div[data-testid="placementTracking"]:has(div[data-testid$="-impression-pixel"]),
+        div[data-testid="cellInnerDiv"] > div > div[class] > div[class][data-testid="placementTracking"],
+        div[data-testid="cellInnerDiv"] a[aria-label="Follow the action"],
+        article[data-testid="tweet"] a[href^="https://linkneverdiel.com"],
+        [data-ta-ad-slot],
+        .promoted-account,
+        .promotion,
+        .stream-item-group-start[label="promoted"],
+        .tweet:has(.promo),
+        [id^="urt"] > ul > li:has([class*="data-ad-disclosure"]),
+        [id^="urt"] > ul > li:has([target="_blank"][href*="?twclid="]),
+        [id^="urt"] > ul > li[data-index]:has(.x-link + button [href="#icon-more-dots-hor"]) {
+          display: none !important;
+        }`,
+      // Text matches CSS can't express: a trend labelled "Promoted by …",
+      // and a "Promoted" section heading (the module itself for a
+      // "Promoted Post" one).
+      run() {
+        for (const trend of document.querySelectorAll('[data-testid="trend"]:not([data-ta-ad-checked])')) {
+          trend.setAttribute('data-ta-ad-checked', '');
+          if (PROMOTED_LABEL.test(trend.textContent)) trend.parentElement?.setAttribute('data-ta-ad-slot', '');
+        }
+        for (const heading of document.querySelectorAll('h2[role="heading"]:not([data-ta-ad-checked])')) {
+          heading.setAttribute('data-ta-ad-checked', '');
+          if (!PROMOTED_LABEL.test(heading.textContent)) continue;
+          heading.setAttribute('data-ta-ad-slot', '');
+          const clamp = heading.closest('div[style^="transform"]') && heading.querySelector(':scope > div[style^="-webkit-line-clamp"] > span');
+          if (clamp && PROMOTED_POST_LABEL.test(clamp.textContent.trim())) heading.parentElement?.setAttribute('data-ta-ad-slot', '');
+        }
+      },
+    },
+    {
+      // The x.com request rules in uBlock Origin's default lists (uBlock
+      // filters and its Privacy list, EasyList and EasyPrivacy), for browsers
+      // without it. Ads are cut from timeline responses, so x.com never shows
+      // or counts them; telemetry requests fail as if blocked; and the
+      // viewer and flow pings get an empty reply.
+      name: 'block-ad-and-tracking-requests',
+      init() {
+        const pruneRulesFor = (url) => PRUNE_RULES.filter(([match]) => url.includes(match)).map(([, path]) => path);
+        const blocked = (url) => BLOCKED_REQUESTS.some((re) => re.test(url));
+        const stubbed = (url) => STUBBED_REQUESTS.some((part) => url.includes(part));
+        const absolute = (url) => {
+          try {
+            return new URL(String(url), location.href).href;
+          } catch {
+            return String(url);
+          }
+        };
+
+        // A JSON body with the ad entries cut, or the body as it was.
+        const pruneBody = (body, paths) => {
+          try {
+            const json = typeof body === 'string' ? JSON.parse(body) : JSON.parse(JSON.stringify(body));
+            if (!paths.map((path) => prunePath(json, path.split('.'))).some(Boolean)) return body;
+            return typeof body === 'string' ? JSON.stringify(json) : toPageObject(json);
+          } catch {
+            return body;
+          }
+        };
+
+        const proto = pageWindow.XMLHttpRequest.prototype;
+        const getter = (name) => Object.getOwnPropertyDescriptor(proto, name).get;
+        const getResponse = getter('response');
+        const getResponseText = getter('responseText');
+        const getReadyState = getter('readyState');
+        const urls = new WeakMap();
+        const { open, send } = proto;
+        proto.open = toPage(function (method, url) {
+          urls.set(this, absolute(url));
+          return Reflect.apply(open, this, [...arguments]);
+        });
+        proto.send = toPage(function () {
+          const url = urls.get(this) ?? '';
+          const xhr = pageObject(this);
+          if (blocked(url) || stubbed(url)) {
+            // Finish it without sending: blocked as a network error, stubbed
+            // as an empty success.
+            const ok = !blocked(url);
+            const props = { readyState: 4, status: ok ? 200 : 0, statusText: ok ? 'OK' : '', response: '', responseText: '', responseURL: ok ? url : '' };
+            for (const [name, value] of Object.entries(props)) {
+              Object.defineProperty(xhr, name, { value, configurable: true });
+            }
+            setTimeout(() => {
+              for (const type of ['readystatechange', ok ? 'load' : 'error', 'loadend']) {
+                this.dispatchEvent(new pageWindow.Event(type));
+              }
+            });
+            return;
+          }
+          const paths = pruneRulesFor(url);
+          if (paths.length) {
+            const pruned = new Map();
+            const prunedGetter = (get) =>
+              toPage(function () {
+                const body = Reflect.apply(get, this, []);
+                if (Reflect.apply(getReadyState, this, []) !== 4) return body;
+                if (!pruned.has(get)) pruned.set(get, pruneBody(body, paths));
+                return pruned.get(get);
+              });
+            Object.defineProperty(xhr, 'response', { get: prunedGetter(getResponse), configurable: true });
+            if (this.responseType === '' || this.responseType === 'text') {
+              Object.defineProperty(xhr, 'responseText', { get: prunedGetter(getResponseText), configurable: true });
+            }
+          }
+          return Reflect.apply(send, this, [...arguments]);
+        });
+
+        const fetch = pageWindow.fetch;
+        pageWindow.fetch = toPage(function (input) {
+          const url = absolute(typeof input === 'object' && input && 'url' in input ? input.url : input);
+          if (blocked(url)) return pageWindow.Promise.reject(new pageWindow.TypeError('Failed to fetch'));
+          if (stubbed(url)) return pageWindow.Promise.resolve(new pageWindow.Response(''));
+          const response = Reflect.apply(fetch, pageWindow, [...arguments]);
+          const paths = pruneRulesFor(url);
+          if (!paths.length) return response;
+          return response.then(
+            toPage((res) =>
+              res
+                .clone()
+                .text()
+                .then(
+                  toPage((text) => {
+                    const body = pruneBody(text, paths);
+                    if (body === text) return res;
+                    const init = new pageWindow.Object();
+                    init.status = res.status;
+                    init.statusText = res.statusText;
+                    init.headers = res.headers;
+                    return new pageWindow.Response(body, init);
+                  }),
+                  toPage(() => res),
+                ),
+            ),
+          );
+        });
+
+        const navProto = pageWindow.Navigator.prototype;
+        const { sendBeacon } = navProto;
+        if (sendBeacon) {
+          navProto.sendBeacon = toPage(function (url) {
+            if (blocked(absolute(url)) || stubbed(absolute(url))) return true;
+            return Reflect.apply(sendBeacon, this, [...arguments]);
+          });
+        }
+
+        // Live updates (EventSource) from blocked URLs close at once, as if
+        // the connection failed.
+        const { EventSource } = pageWindow;
+        if (EventSource) {
+          const BlockableEventSource = toPage(function (url) {
+            if (!new.target) return Reflect.apply(EventSource, this, [...arguments]);
+            if (!blocked(absolute(url))) return Reflect.construct(EventSource, [...arguments], EventSource);
+            const source = new pageWindow.EventTarget();
+            const props = { url: absolute(url), readyState: 2, withCredentials: false, onopen: null, onmessage: null, onerror: null };
+            for (const [name, value] of Object.entries(props)) {
+              Object.defineProperty(pageObject(source), name, { value, writable: true, configurable: true });
+            }
+            Object.defineProperty(pageObject(source), 'close', { value: toPage(() => {}), configurable: true });
+            setTimeout(() => {
+              const event = new pageWindow.Event('error');
+              source.dispatchEvent(event);
+              const onerror = pageObject(source).onerror;
+              if (typeof onerror === 'function') Reflect.apply(onerror, source, [event]);
+            });
+            return source;
+          });
+          pageObject(BlockableEventSource).prototype = EventSource.prototype;
+          for (const name of ['CONNECTING', 'OPEN', 'CLOSED']) pageObject(BlockableEventSource)[name] = EventSource[name];
+          pageWindow.EventSource = BlockableEventSource;
+        }
+
+        // Scripts x.com loads on demand, such as the notice it shows when it
+        // thinks an ad blocker is on, fail to load as if blocked.
+        const nodeProto = pageWindow.Node.prototype;
+        for (const name of ['appendChild', 'insertBefore']) {
+          const insert = nodeProto[name];
+          nodeProto[name] = toPage(function (node) {
+            if (node?.tagName === 'SCRIPT' && node.src && blocked(node.src)) {
+              setTimeout(() => node.dispatchEvent(new pageWindow.Event('error')));
+              return node;
+            }
+            return Reflect.apply(insert, this, [...arguments]);
+          });
+        }
+
+        // EasyPrivacy reports the Global Privacy Control signal as off here.
+        Object.defineProperty(navProto, 'globalPrivacyControl', { value: false, configurable: true });
+      },
     },
     {
       // Share links get ?s=<client>&t=<sharer id>&a=... appended. Strip them from

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.35
+// @version      0.1.36
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -331,9 +331,11 @@
   ];
   // Requests uBlock Origin answers with an empty success instead (prevent-xhr).
   const STUBBED_REQUESTS = ['/api/1.1/flow/viewer.json', '/api/1.1/flow/timeline.json', '/api/1.1/graphql/viewer_context.json'];
-  // [URL part, JSON path] pairs from uBlock Origin's json-prune rules for
-  // x.com: timeline entries carrying promoted metadata are removed.
+  // [URL part, JSON path] pairs, mostly from uBlock Origin's json-prune rules
+  // for x.com: timeline entries carrying promoted metadata are removed, and
+  // so is the "Discover more" module under a post's replies.
   const PRUNE_RULES = [
+    ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].entryId^=tweetdetailrelatedtweets-'],
     ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
     ['/Home', 'data.*.home_timeline_urt.instructions.[].entries.[-].content.content.promoted_metadata'],
     ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
@@ -344,12 +346,16 @@
     ['/ImmersiveMedia', 'data.immersiveMedia.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
   ];
   // Whether a json-prune path exists in obj, removing the array elements
-  // marked `[-]` that contain the rest of it. `[]` is any element and `*`
-  // any key.
+  // marked `[-]` that contain the rest of it. `[]` is any element, `*` any
+  // key, and `key^=prefix` a string value starting with prefix.
   const prunePath = (obj, segs) => {
     if (!segs.length) return true;
     if (obj === null || typeof obj !== 'object') return false;
     const [seg, ...rest] = segs;
+    if (seg.includes('^=')) {
+      const [key, prefix] = seg.split('^=');
+      return Object.hasOwn(obj, key) && typeof obj[key] === 'string' && obj[key].startsWith(prefix) && prunePath(obj, rest);
+    }
     let found = false;
     if (seg === '[-]') {
       if (!Array.isArray(obj)) return false;
@@ -798,9 +804,9 @@
     {
       // The x.com request rules in uBlock Origin's default lists (uBlock
       // filters and its Privacy list, EasyList and EasyPrivacy), for browsers
-      // without it. Ads are cut from timeline responses, so x.com never shows
-      // or counts them; telemetry requests fail as if blocked; and the
-      // viewer and flow pings get an empty reply.
+      // without it. Ads (and "Discover more") are cut from timeline responses,
+      // so x.com never shows or counts them; telemetry requests fail as if
+      // blocked; and the viewer and flow pings get an empty reply.
       name: 'block-ad-and-tracking-requests',
       init() {
         const pruneRulesFor = (url) => PRUNE_RULES.filter(([match]) => url.includes(match)).map(([, path]) => path);
@@ -814,7 +820,7 @@
           }
         };
 
-        // A JSON body with the ad entries cut, or the body as it was.
+        // A JSON body with the matching entries cut, or the body as it was.
         const pruneBody = (body, paths) => {
           try {
             const json = typeof body === 'string' ? JSON.parse(body) : JSON.parse(JSON.stringify(body));

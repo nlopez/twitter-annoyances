@@ -26,8 +26,9 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 
 ### Navigation
 
-- Shows the old Twitter bird in place of the X logo, with the script's version beside it, linking to this repository.
-- Moves Explore, Chat and X Money out of the sidebar into the **More** menu.
+- Shows the old Twitter bird in place of the X logo, with the script's version next to it, linking to this repository.
+- Keeps the sidebar narrow and icon-only at every window width, as x.com shows it on smaller windows.
+- Moves Explore, Chat, X Money, Creator Studio and Articles out of the sidebar into the **More** menu.
 - Hides Calls, Grok, Premium, Business and Ads from the sidebar, the **More** menu and the mobile drawer.
 - Adds **Settings and privacy** to the sidebar.
 - Adds a heart link to your likes, which fills in while you're on that page.

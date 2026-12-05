@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.36
+// @version      0.1.37
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -203,6 +203,14 @@
 
   const REPO_URL = 'https://github.com/nlopez/twitter-annoyances';
 
+  // The left column while x.com lays it out with labels, which it does on
+  // wide windows. Only that layout's links have a label element.
+  const LABELED_NAV_COLUMN = `${NAV_COLUMN}:has(nav[role="navigation"] > a[data-testid="AppTabBar_Profile_Link"] div[dir])`;
+  // The icon-only layout's compose button icon, which the labeled layout
+  // doesn't render.
+  const COMPOSE_ICON_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10.938 4.5H9.9c-1.136 0-1.929 0-2.546.05-.605.05-.953.143-1.216.277-.564.288-1.023.747-1.31 1.31-.135.264-.228.612-.277 1.218C4.5 7.97 4.5 8.765 4.5 9.9v4.2c0 1.136 0 1.929.05 2.546.05.605.143.953.277 1.216.288.565.747 1.023 1.31 1.31.264.135.612.228 1.217.277.617.05 1.41.051 2.546.051h4.2c1.136 0 1.929 0 2.545-.05.606-.05.954-.143 1.217-.277.565-.288 1.023-.746 1.31-1.31.135-.264.228-.612.277-1.217.05-.617.051-1.41.051-2.546v-1.037h2V14.1c0 1.103.001 1.992-.058 2.709-.06.728-.185 1.368-.487 1.96-.48.941-1.245 1.707-2.185 2.186-.593.302-1.233.428-1.961.488-.718.058-1.606.057-2.71.057H9.9c-1.103 0-1.991.001-2.709-.058-.728-.06-1.368-.185-1.96-.487-.941-.48-1.707-1.245-2.186-2.185-.302-.593-.428-1.233-.487-1.961-.059-.718-.058-1.606-.058-2.71V9.9c0-1.103-.001-1.991.058-2.709.06-.728.185-1.368.487-1.96.48-.941 1.245-1.707 2.185-2.186.593-.302 1.233-.428 1.961-.487.718-.059 1.606-.058 2.71-.058h1.037v2z"/><path fill-rule="evenodd" d="M16.293 3.293c1.219-1.219 3.195-1.219 4.414 0 1.219 1.219 1.219 3.195 0 4.414l-5.491 5.491c-.533.533-.89.896-1.31 1.179-.356.24-.742.433-1.148.574-.478.167-.983.234-1.729.341l-2.708.387.387-2.708c.107-.746.174-1.25.34-1.729.142-.405.335-.792.575-1.148.283-.42.646-.777 1.179-1.31l5.491-5.491zm3 1.414c-.438-.438-1.148-.438-1.586 0l-5.491 5.491c-.587.587-.784.79-.934 1.013-.144.214-.26.445-.345.688-.088.254-.131.533-.248 1.354l-.01.067.068-.008c.82-.118 1.1-.161 1.354-.25.243-.084.474-.2.688-.344.223-.15.426-.347 1.013-.934l5.491-5.491c.438-.438.438-1.148 0-1.586z"/></svg>';
+
   // x.com's X logo, and the old Twitter bird drawn in its place.
   const X_LOGO_PATH_PREFIX = 'M21.742 21.75l-7.563-11.179';
   const BIRD_PATH =
@@ -212,6 +220,8 @@
     { key: 'chat', selector: 'a[href="/i/chat"]' },
     // X Money is matched by icon; its label is localized.
     { key: 'money', selector: MONEY_BUTTON },
+    { key: 'creator-studio', selector: 'a[href="/i/jf/creators/studio"]' },
+    { key: 'articles', selector: 'a[href="/compose/articles"]' },
   ];
 
   // Links hidden from the left nav, the "More" menu and the narrow layout's
@@ -487,20 +497,53 @@
         ${NAV_COLUMN} h1:has(> #ta-version-badge) {
           position: relative;
         }
-        /* Just right of the bird, which is drawn 28px wide in the middle of
-           the logo's box. */
-        ${NAV_COLUMN} h1 > #ta-version-badge {
-          top: 50%;
-          left: calc(50% + 11px);
-          transform: translateY(-50%);
-        }
         /* The icon-only nav is too narrow for it beside the bird, so it goes
-           under it. That nav's links have no label element. (NAV starts with
-           "header", which can't match inside the header's own :has().) */
-        ${NAV_COLUMN}:not(:has(nav[role="navigation"] > a[data-testid="AppTabBar_Profile_Link"] div[dir])) h1 > #ta-version-badge {
+           under it. */
+        ${NAV_COLUMN} h1 > #ta-version-badge {
           top: calc(100% - 14px);
           left: 50%;
           transform: translateX(-50%);
+        }`,
+    },
+    {
+      // The left nav as icons only at every window width, the way x.com lays
+      // it out on narrower windows: the labels are hidden, the column is
+      // x.com's icon-only width, and the Post button and account switcher
+      // become round icons.
+      name: 'icon-only-nav',
+      css: `
+        ${LABELED_NAV_COLUMN} > div,
+        ${LABELED_NAV_COLUMN} > div > div,
+        ${LABELED_NAV_COLUMN} > div > div > div {
+          width: 88px !important;
+        }
+        ${LABELED_NAV_COLUMN} > div > div > div > div,
+        ${LABELED_NAV_COLUMN} div:has(> nav),
+        ${LABELED_NAV_COLUMN} nav,
+        ${LABELED_NAV_COLUMN} nav > *,
+        ${LABELED_NAV_COLUMN} div:has(> [data-testid="SideNav_NewTweet_Button"]) {
+          align-items: center !important;
+        }
+        ${LABELED_NAV_COLUMN} nav > * div[dir],
+        ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div > *,
+        ${LABELED_NAV_COLUMN} [data-testid="SideNav_AccountSwitcher_Button"] > div:not(:first-child) {
+          display: none !important;
+        }
+        ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] {
+          width: 52px !important;
+          min-height: 52px !important;
+          padding: 0 !important;
+        }
+        ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div {
+          justify-content: center !important;
+        }
+        ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div::before {
+          content: "";
+          width: 24px;
+          height: 24px;
+          background-color: currentColor;
+          -webkit-mask: url("data:image/svg+xml,${encodeURIComponent(COMPOSE_ICON_SVG)}") center / contain no-repeat;
+          mask: url("data:image/svg+xml,${encodeURIComponent(COMPOSE_ICON_SVG)}") center / contain no-repeat;
         }`,
     },
     {

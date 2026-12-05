@@ -2,7 +2,7 @@
 // for real (including Violentmonkey's content-mode fallback on x.com).
 //
 //   node dev/firefox.mjs login          open the profile without automation, to log in to x.com
-//   node dev/firefox.mjs start          launch Firefox (and the script server)
+//   node dev/firefox.mjs start          launch Firefox (and dev/serve.mjs)
 //   node dev/firefox.mjs install        install the script into Violentmonkey, tracking edits
 //   node dev/firefox.mjs run <file>     run <file>'s default export: async ({ browser, page }) => result
 //   node dev/firefox.mjs stop           quit Firefox
@@ -16,6 +16,7 @@ import { pipeline } from 'node:stream/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import { ensureServer, scriptUrl } from './serve.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const STATE = join(ROOT, '.dev');
@@ -28,8 +29,7 @@ const VM_UUID = '4b0f5bd5-4a49-4d0e-9f53-2b7a1f0c9e11';
 const FIREFOX = process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox';
 const BIDI_PORT = 9223;
 const BIDI_URL = `http://127.0.0.1:${BIDI_PORT}/`;
-const SCRIPT_PORT = 8765;
-const SCRIPT_URL = `http://localhost:${SCRIPT_PORT}/twitter-annoyances.user.js`;
+const SCRIPT_URL = scriptUrl();
 
 const PREFS = {
   // Enable extensions dropped into the profile's extensions/ directory.
@@ -79,13 +79,7 @@ const start = async () => {
       .join('\n') + '\n',
   );
 
-  if (!(await isUp(SCRIPT_URL))) {
-    spawn('npx', ['-y', 'http-server', '-c-1', '-a', 'localhost', '-p', String(SCRIPT_PORT), '-s', ROOT], {
-      detached: true,
-      stdio: 'ignore',
-    }).unref();
-    await waitFor(() => isUp(SCRIPT_URL), 'the script server');
-  }
+  await ensureServer();
 
   if (await isUp(BIDI_URL)) return 'already running';
   spawn(FIREFOX, ['--profile', PROFILE, '--no-remote', '--remote-debugging-port', String(BIDI_PORT), 'https://x.com/home'], {

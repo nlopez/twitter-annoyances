@@ -41,9 +41,10 @@ Work in `~/src/.worktrees/nlopez/twitter-annoyances.<branch>`. Pass that path to
    node dev/firefox.mjs run <file>   # default export: async ({ browser, page }) => result
    ```
    - `.dev/` (the Violentmonkey profile and x.com login) and `dev/node_modules/` are gitignored, and the `copy-ignored` post-start hook in the user's worktrunk config copies them from the main checkout into each new worktree. Keep the canonical login in the main checkout. If it's missing or expired, have the user run `npm install --prefix dev` and `node dev/firefox.mjs login` there (log in, then quit Firefox), then create the worktree. A worktree created before that has no login; copy it in with `wt -C <worktree> step copy-ignored`.
-   - `start` reuses anything already listening on port 8765. If `install` times out waiting for the Violentmonkey installer, check `curl -s localhost:8765/twitter-annoyances.user.js | grep @version`. A stale `http-server` from another checkout may be serving an old copy. Ask the user before killing it.
+   - `start` serves the script with `dev/serve.mjs` and fails if port 8765 serves another checkout. That one may be what the user is testing; ask before running `node dev/serve.mjs --replace`.
    - x.com logs CSP and `ads-api.x.com` CORS errors on its own. Before blaming the change for an error, run the same test with the change disabled.
 4. **iPhone home screen app (optional):** `node dev/mitmproxy-sync.mjs` pushes local edits into the proxy. Run `--stop` afterwards so the proxy goes back to GitHub.
+5. **Hand off to the user:** whenever you ask the user to try the change, run `node dev/serve.mjs` from the worktree and give them the install link it prints (http://localhost:8765/twitter-annoyances.user.js) with the version. They open it, tick **Reload tab**, click **Track external edits** in Violentmonkey's installer, and disable their GitHub copy.
 
 ## 5. Commit
 
@@ -71,6 +72,7 @@ If `origin/main` has moved, rebase the branch onto it, retest and raise `@versio
 
 ```sh
 node <worktree>/dev/firefox.mjs stop          # if the harness is running
+node <worktree>/dev/serve.mjs stop            # if it serves this worktree
 git -C ~/src/github.com/nlopez/twitter-annoyances pull -q --ff-only
 wt -C ~/src/github.com/nlopez/twitter-annoyances remove --foreground <branch>
 git -C ~/src/github.com/nlopez/twitter-annoyances push origin --delete <branch>   # if it was pushed
@@ -81,3 +83,4 @@ git -C ~/src/github.com/nlopez/twitter-annoyances push origin --delete <branch> 
 - The new version and commit.
 - The proxy fetches the script within about 10 minutes, and Violentmonkey checks for updates daily.
 - What to check: the version label beside the bird should show the new version.
+- If they installed the localhost copy, to delete it in Violentmonkey and re-enable their GitHub copy.

@@ -56,6 +56,8 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 
 ## Development
 
+`nix develop` (or direnv, via the committed `.envrc`) provides Node.js, Git, `gh` and `kubectl`. Firefox comes from the system.
+
 ### Version bumps
 
 A pre-commit hook rejects commits that change the userscript without raising its `@version`, so userscript managers pick up the update. It's a config-based hook (Git 2.54 or later); enable it once per clone:
@@ -69,7 +71,7 @@ git config set hook.require-version-bump.command .githooks/require-version-bump
 
 GitHub caches the raw script for 5 minutes and Violentmonkey checks for updates daily, so test local edits by tracking the file instead:
 
-1. From the repo root, run `npx http-server -c-1 -a localhost -p 8765` (`-c-1` disables caching).
+1. Run `node dev/serve.mjs`. It serves the checkout's script, uncached, in the background (`node dev/serve.mjs stop` stops it).
 2. Open http://localhost:8765/twitter-annoyances.user.js.
 3. On the installer page, tick **Reload tab**, click **Track external edits**, and leave the tab open.
 4. Disable the GitHub-installed copy so only one runs.

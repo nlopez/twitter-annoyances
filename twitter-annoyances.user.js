@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.37
+// @version      0.1.38
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -57,18 +57,24 @@
   const postLastMedia = new Map();
 
   // Each post's media at full size, by post ID: { author, text, hashtags,
-  // items: [{ url, ext }] }, items in the post's order. Photos at their original size, videos and
+  // items: [{ url, ext, key }] }, items in the post's order. Photos at their original size, videos and
   // GIFs as their highest-bitrate MP4. Filled from x.com's GraphQL responses.
   const postMedia = new Map();
+  // One key per photo or video, from the image x.com shows for it (a
+  // video's poster): its name on x.com's CDN, or for older videos their ID.
+  const mediaKey = (url) =>
+    url?.match(/\/(?:ext_tw_video|amplify_video)(?:_thumb)?\/(\d+)\//)?.[1] ??
+    url?.match(/\/(?:media|tweet_video(?:_thumb)?)\/([\w-]+)/)?.[1];
   const fullSizeMedia = (media) => {
+    const key = mediaKey(media.media_url_https);
     if (media.type === 'photo') {
       const m = media.media_url_https?.match(/^(https:\/\/pbs\.twimg\.com\/media\/[^.?]+)\.(\w+)/);
-      return m && { url: `${m[1]}?format=${m[2]}&name=orig`, ext: m[2] };
+      return m && { url: `${m[1]}?format=${m[2]}&name=orig`, ext: m[2], key };
     }
     const best = (media.video_info?.variants ?? [])
       .filter((v) => v.content_type === 'video/mp4' && v.url)
       .reduce((a, b) => ((b.bitrate ?? 0) > (a?.bitrate ?? -1) ? b : a), null);
-    return best && { url: best.url, ext: 'mp4' };
+    return best && { url: best.url, ext: 'mp4', key };
   };
   // A post's text as shown (long posts in full, links expanded, its media
   // links removed) and its hashtags.
@@ -2015,17 +2021,112 @@
           button.querySelector('svg > g').innerHTML = `<path d="${path}"></path>`;
         };
 
+        // The media saved so far, by key, in every tab.
+        const SAVED_KEY = 'twitter-annoyances:saved-media';
+        const loadSaved = () => new Set(storage.get(SAVED_KEY)?.split(' ').filter(Boolean));
+        let saved = loadSaved();
+        const markSaved = (keys) => {
+          saved = loadSaved();
+          for (const key of keys) saved.add(key);
+          storage.set(SAVED_KEY, [...saved].join(' '));
+          this.paintSaved();
+        };
+        addEventListener('storage', (e) => {
+          if (e.key !== SAVED_KEY) return;
+          saved = loadSaved();
+          this.paintSaved();
+        });
+
+        // The rounded box that clips a frame's photo (a post's media box),
+        // if any.
+        const clips = new WeakMap();
+        const clipOf = (frame) => {
+          if (!clips.has(frame)) {
+            let el = frame;
+            for (let depth = 0; el && depth < 12 && el.tagName !== 'ARTICLE'; depth++, el = el.parentElement) {
+              const cs = getComputedStyle(el);
+              if (cs.overflow !== 'visible' && parseFloat(cs.borderTopLeftRadius) + parseFloat(cs.borderBottomRightRadius) > 0) break;
+            }
+            clips.set(frame, el && el.tagName !== 'ARTICLE' ? el : null);
+          }
+          return clips.get(frame);
+        };
+
+        // Fits a frame to the part of the photo its clipping box shows (in
+        // Firefox the photo can reach past it by a pixel or two), rounding
+        // the corners it shares with that box, so the frame keeps its width
+        // all round.
+        const fitFrame = (frame) => {
+          const box = frame.getBoundingClientRect();
+          const clip = clipOf(frame);
+          if (!box.width || !clip) return;
+          const cs = getComputedStyle(clip);
+          const r = clip.getBoundingClientRect();
+          const px = (v) => parseFloat(v) || 0;
+          // How far the frame reaches past the box's inside on each side
+          // (top, right, bottom, left); negative when it stops short.
+          const reach = [
+            r.top + px(cs.borderTopWidth) - box.top,
+            box.right - (r.right - px(cs.borderRightWidth)),
+            box.bottom - (r.bottom - px(cs.borderBottomWidth)),
+            r.left + px(cs.borderLeftWidth) - box.left,
+          ];
+          const meets = reach.map((d) => d > -1.5);
+          const corners = [
+            [cs.borderTopLeftRadius, 0, 3],
+            [cs.borderTopRightRadius, 0, 1],
+            [cs.borderBottomRightRadius, 2, 1],
+            [cs.borderBottomLeftRadius, 2, 3],
+          ];
+          const radius = corners
+            .map(([r, a, b]) => (meets[a] && meets[b] ? Math.max(0, px(r) - px(cs.borderTopWidth)) : 0))
+            .map((r) => `${r}px`)
+            .join(' ');
+          const inset = reach.map((d) => `${Math.max(0, d)}px`).join(' ');
+          if (frame.style.getPropertyValue('--ta-saved-radius') !== radius) frame.style.setProperty('--ta-saved-radius', radius);
+          if (frame.style.getPropertyValue('--ta-saved-inset') !== inset) frame.style.setProperty('--ta-saved-inset', inset);
+        };
+
+        // Saved photos and videos get a green frame wherever x.com shows
+        // them, and a Save button turns green once all it saves is saved.
+        this.paintSaved = () => {
+          for (const media of document.querySelectorAll('img[src*="/media/"], img[src*="video_thumb/"], video')) {
+            const key = mediaKey(media.poster || media.src);
+            const frame = media.parentElement;
+            if (!key || !frame) continue;
+            const isSaved = saved.has(key);
+            if (frame.hasAttribute('data-ta-saved') !== isSaved) frame.toggleAttribute('data-ta-saved', isSaved);
+            if (isSaved) fitFrame(frame);
+          }
+          for (const button of document.querySelectorAll('[data-testid="ta-save"]')) {
+            const keys = itemsFor(button)?.items.map((item) => item.key ?? mediaKey(item.url)) ?? [];
+            const allSaved = keys.length > 0 && keys.every((key) => saved.has(key));
+            if (button.hasAttribute('data-ta-all-saved') !== allSaved) button.toggleAttribute('data-ta-all-saved', allSaved);
+          }
+        };
+
+        // Likes the post a Save button belongs to with its bar's Like button
+        // (absent when the post is already liked). Saving can outlast the
+        // post's stay on the page; then its bar is found again by its ID.
+        const likePost = (button, id) => {
+          const bar = button.isConnected
+            ? button.closest('[role="group"]')
+            : [...document.querySelectorAll('[data-testid="ta-save"]')].find((b) => itemsFor(b)?.id === id)?.closest('[role="group"]');
+          bar?.querySelector('[data-testid="like"]')?.click();
+        };
+
         // Files fetched for a share that the browser refused (the tap's
         // permission ran out while fetching): the next tap shares them.
         const ready = new WeakMap();
-        const share = async (button, files) => {
+        const share = async (button, files, onSaved) => {
           try {
             await navigator.share({ files });
             ready.delete(button);
+            onSaved();
             setIcon(button, CHECK_PATH, 'done');
           } catch (err) {
             if (err.name === 'NotAllowedError') {
-              ready.set(button, files);
+              ready.set(button, { files, onSaved });
               setIcon(button, DOWNLOAD_PATH, 'ready');
               return;
             }
@@ -2038,13 +2139,21 @@
 
         const save = async (button) => {
           if (button.dataset.taState === 'busy') return;
-          const files = ready.get(button);
-          if (files) return share(button, files);
+          const pending = ready.get(button);
+          if (pending) return share(button, pending.files, pending.onSaved);
           const what = itemsFor(button);
           if (!what) {
             setIcon(button, DOWNLOAD_PATH, 'error');
             return;
           }
+          // Saving media for the first time likes its post; saving it again
+          // leaves the post as it is.
+          const keys = what.items.map((item) => item.key ?? mediaKey(item.url)).filter(Boolean);
+          const firstSave = keys.some((key) => !saved.has(key));
+          const onSaved = () => {
+            if (firstSave) likePost(button, what.id);
+            markSaved(keys);
+          };
           setIcon(button, DOWNLOAD_PATH, 'busy');
           try {
             // "[twitter] account—YYYY.MM.DD—postid—mediaid", the date in
@@ -2068,7 +2177,7 @@
               }),
             );
             if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: fetched })) {
-              return share(button, fetched);
+              return share(button, fetched, onSaved);
             }
             for (const file of fetched) {
               const a = document.createElement('a');
@@ -2079,6 +2188,7 @@
               a.remove();
               setTimeout(() => URL.revokeObjectURL(a.href), 30000);
             }
+            onSaved();
             setIcon(button, CHECK_PATH, 'done');
             setTimeout(() => setIcon(button, DOWNLOAD_PATH, 'idle'), 1500);
           } catch (err) {
@@ -2171,6 +2281,7 @@
           }
         }
         for (const item of document.querySelectorAll('[data-ta-save-scope]')) this.keepBeforeShare(item);
+        this.paintSaved();
         // The D shortcut in x.com's keyboard shortcuts dialog (?), after
         // Share post (s): a copy of that row.
         if (location.pathname === '/i/keyboard_shortcuts' && !document.querySelector('[data-ta-shortcut]')) {
@@ -2194,6 +2305,17 @@
         [data-testid="ta-save"][data-ta-state="ready"] svg {
           color: rgb(29 155 240);
         }
+        /* Above the photo or the playing video; x.com positions their boxes. */
+        [data-ta-saved]::after {
+          content: '';
+          position: absolute;
+          inset: var(--ta-saved-inset, 0);
+          z-index: 1;
+          border-radius: var(--ta-saved-radius, 0);
+          box-shadow: inset 0 0 0 3px rgb(0 186 124);
+          pointer-events: none;
+        }
+        [data-testid="ta-save"][data-ta-all-saved][data-ta-state="idle"] svg,
         [data-testid="ta-save"][data-ta-state="done"] svg {
           color: rgb(0 186 124);
         }

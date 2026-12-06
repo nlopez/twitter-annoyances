@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.38
+// @version      0.1.39
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -349,9 +349,13 @@
   const STUBBED_REQUESTS = ['/api/1.1/flow/viewer.json', '/api/1.1/flow/timeline.json', '/api/1.1/graphql/viewer_context.json'];
   // [URL part, JSON path] pairs, mostly from uBlock Origin's json-prune rules
   // for x.com: timeline entries carrying promoted metadata are removed, and
-  // so is the "Discover more" module under a post's replies.
+  // so are the "Discover more" module under a post's replies and the "Who to
+  // follow" modules in the home, profile and search timelines.
   const PRUNE_RULES = [
     ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].entryId^=tweetdetailrelatedtweets-'],
+    ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].entryId^=who-to-follow-'],
+    ['/User', 'data.user.result.*.timeline.instructions.[].entries.[-].entryId^=who-to-follow-'],
+    ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].entryId^=who-to-follow-'],
     ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
     ['/Home', 'data.*.home_timeline_urt.instructions.[].entries.[-].content.content.promoted_metadata'],
     ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
@@ -853,7 +857,7 @@
     {
       // The x.com request rules in uBlock Origin's default lists (uBlock
       // filters and its Privacy list, EasyList and EasyPrivacy), for browsers
-      // without it. Ads (and "Discover more") are cut from timeline responses,
+      // without it. Ads (and "Discover more" and "Who to follow") are cut from timeline responses,
       // so x.com never shows or counts them; telemetry requests fail as if
       // blocked; and the viewer and flow pings get an empty reply.
       name: 'block-ad-and-tracking-requests',

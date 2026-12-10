@@ -11,7 +11,7 @@
 // the x.com login and the installed script survive restarts.
 
 import { spawn } from 'node:child_process';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -72,6 +72,11 @@ const start = async () => {
     await pipeline(res.body, createWriteStream(XPI));
   }
   copyFileSync(XPI, join(PROFILE, 'extensions', `${VM_ID}.xpi`));
+  // Firefox's add-on startup cache holds absolute paths. In a profile copied
+  // from another checkout they point there, and Firefox then leaves
+  // Violentmonkey stopped until the next launch, so the script URL opens as
+  // plain text instead of in the installer. Firefox rebuilds the cache.
+  rmSync(join(PROFILE, 'addonStartup.json.lz4'), { force: true });
   writeFileSync(
     join(PROFILE, 'user.js'),
     Object.entries(PREFS)

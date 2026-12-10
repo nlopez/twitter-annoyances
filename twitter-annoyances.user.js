@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.40
+// @version      0.1.41
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -137,9 +137,16 @@
     for (const u of [...(tweet?.url_entities ?? []), ...(note?.entity_set?.urls ?? [])]) {
       if (u?.url && u.expanded_url) text = text.replaceAll(u.url, u.expanded_url);
     }
-    const items = (tweet?.media_entities2 ?? tweet?.legacy?.extended_entities?.media ?? []).map(fullSizeMedia);
+    const media = tweet?.media_entities2 ?? tweet?.legacy?.extended_entities?.media ?? [];
+    const items = media.map(fullSizeMedia);
     if (!items.length) return null;
+    const pathOf = (url) => url?.replace(/^https?:\/\/[^/]+/, '');
+    postMediaCounts.set(id, media.length);
+    const last = pathOf(media.at(-1)?.expanded_url);
+    if (last) postLastMedia.set(id, last);
     const entry = {
+      first: pathOf(media[0]?.expanded_url),
+      kinds: new Set(media.map((m) => (m?.type === 'photo' ? 'photo' : 'video'))),
       author: tweet?.core?.user_results?.result?.core?.screen_name,
       text: text.trim(),
       hashtags: (details.hashtag_entities ?? note?.entity_set?.hashtags ?? []).map((h) => h?.text).filter(Boolean),
@@ -147,6 +154,50 @@
     };
     postMedia.set(id, entry);
     return entry;
+  };
+
+  // Every post in the Relay store with media, read once each.
+  const relayChecked = new Set();
+  let relaySize = 0;
+  const scanRelayPosts = (el) => {
+    const source = relayStore(el);
+    if (!source) return;
+    const ids = source.getRecordIDs();
+    if (ids.length === relaySize) return;
+    relaySize = ids.length;
+    for (const recordId of ids) {
+      const id = /^TweetResults:(\d+)$/.exec(recordId)?.[1];
+      if (!id && !relayChecked.has(recordId) && source.get(recordId)?.__typename === 'User') {
+        // Profiles, for media-viewer-progress.
+        const user = relayValue(source, relayRecord(source, recordId));
+        const handle = user?.core?.screen_name;
+        if (handle && user.tweet_counts) {
+          relayChecked.add(recordId);
+          profiles.set(handle.toLowerCase(), { mediaTweets: user.tweet_counts.media_tweets, joined: user.core.created_at_ms });
+        }
+      }
+      if (!id || relayChecked.has(id)) continue;
+      relayChecked.add(id);
+      if (!postMedia.has(id)) relayPostMedia(id, el);
+    }
+  };
+
+  // The rewritten x.com's router (TanStack Router), from React's props.
+  let xRouter = null;
+  const findXRouter = (el) => {
+    if (xRouter || !el) return xRouter;
+    const node = pageObject(el);
+    const fiberKey = Object.keys(node).find((k) => k.startsWith('__reactFiber$'));
+    for (let fiber = fiberKey && node[fiberKey]; fiber && !xRouter; fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      for (const candidate of [props?.router, props?.value?.router, props?.value]) {
+        if (typeof candidate?.navigate === 'function' && typeof candidate.history?.replace === 'function') {
+          xRouter = candidate;
+          break;
+        }
+      }
+    }
+    return xRouter;
   };
 
   // The Media tab last shown: its URL and its list. busy while a swipe moves
@@ -251,6 +302,22 @@
   const XPROFILE_LINK = `${XNAV} > a:has(svg[data-icon="icon-person"])`;
   // The right column, the one holding the footer links.
   const XASIDE = 'aside:has(a[href$="x.com/tos"])';
+  // The narrow layout's bottom tab bar (each tab in its own wrapper), and the
+  // drawer opened from the avatar.
+  const XBAR = 'nav[data-bottom-bar]';
+  const XDRAWER = '[role="dialog"]:has(nav > a[href="/settings"])';
+  // A rewritten-x.com icon pair (outline, and filled while active) drawn as
+  // the given paths.
+  const setXIcons = (el, path, activePath = path) => {
+    el.querySelectorAll('svg[data-icon], svg[data-ta-icon]').forEach((svg, i, all) => {
+      const d = all.length > 1 && i ? activePath : path;
+      if (svg.dataset.taIcon === d) return;
+      svg.removeAttribute('data-icon');
+      svg.dataset.taIcon = d;
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.innerHTML = `<path d="${d}"></path>`;
+    });
+  };
   const X_LOGO = 'svg[data-icon="icon-logo-x"]';
   const GROK_ICON = ':is(svg[data-icon^="icon-logo-grok"], use[href^="#icon-logo-grok"])';
 
@@ -554,6 +621,23 @@
 
   const updateRateLimitNotes = () => {
     const latest = [...rateLimits].sort((a, b) => b[1].at - a[1].at)[0];
+    // The rewritten x.com's error box: a heading, a message and its buttons.
+    for (const box of document.querySelectorAll('[role="alert"] > div:has(> h2 + p):has(> div > button)')) {
+      let note = box.querySelector(':scope > [data-ta-ratelimit]');
+      if (!latest) {
+        note?.remove();
+        continue;
+      }
+      if (!note) {
+        const message = box.querySelector(':scope > p');
+        note = message.cloneNode(true);
+        note.setAttribute('data-ta-ratelimit', '');
+        note.style.whiteSpace = 'pre-line';
+        message.after(note);
+      }
+      const text = rateLimitText(...latest);
+      if (note.textContent !== text) note.textContent = text;
+    }
     for (const path of document.querySelectorAll(`[data-testid="primaryColumn"] button path[d^="${RETRY_ICON_PATH_PREFIX}"]`)) {
       const button = path.closest('button');
       const box = button.parentElement;
@@ -916,10 +1000,45 @@
       // drawer's Calls item is hidden but kept as the template for new items.
       name: 'mobile-nav',
       css: `
-        [data-testid="BottomBar"] :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')}) {
+        [data-testid="BottomBar"] :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')}),
+        ${XBAR} > div:has(> :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')})) {
           display: none !important;
         }`,
       run() {
+        // The rewritten x.com's drawer: Chat and Likes join it, before and
+        // after History, built from copies of History.
+        const xHistory = document.querySelector(`${XDRAWER} nav > a[href="/i/history"]`);
+        if (xHistory && !xHistory.parentElement.querySelector(':scope > [data-ta-drawer]')) {
+          const labelEl = (a) => [...a.querySelectorAll('*')].find((e) => !e.children.length && e.textContent.trim());
+          const drawerLink = (key, href, label, setIcon) => {
+            const a = xHistory.cloneNode(true);
+            a.setAttribute('href', href);
+            a.dataset.taDrawer = key;
+            a.classList.remove('active');
+            a.removeAttribute('data-status');
+            a.removeAttribute('aria-current');
+            const text = labelEl(a);
+            if (text) text.textContent = label;
+            setIcon(a);
+            onPlainClick(a, () => spaNavigate(href));
+            return a;
+          };
+          const moved = MOBILE_MOVED.flatMap(({ key, href }) => {
+            const tab = document.querySelector(`${XBAR} a[href="${href}"]`);
+            if (!tab) return [];
+            const label = tab.getAttribute('aria-label')?.trim() || key;
+            const svg = tab.querySelector('svg[data-icon]');
+            return [
+              drawerLink(key, href, label, (a) => {
+                const icons = a.querySelectorAll('svg[data-icon]');
+                icons.forEach((icon, i) => (i ? icon.remove() : svg && icon.replaceWith(svg.cloneNode(true))));
+              }),
+            ];
+          });
+          xHistory.before(...moved);
+          xHistory.after(drawerLink('likes', '/i/history/likes', learnedLabel('likes', 'Likes'), (a) => setXIcons(a, HEART_PATH, HEART_FILLED_PATH)));
+          return;
+        }
         // Each drawer link sits in its own wrapper inside the list.
         const calls = document.querySelector(`${MOBILE_DRAWER} a[href="/i/calls"]`)?.parentElement;
         const list = calls?.parentElement;
@@ -967,8 +1086,34 @@
         [data-testid="BottomBar"] nav > a[href="/home"] { order: 1; }
         [data-testid="BottomBar"] nav > a[href="/notifications"] { order: 2; }
         [data-testid="BottomBar"] nav > a[data-testid="ta-tab-likes"] { order: 3; }
-        [data-testid="BottomBar"] nav > a[href="/explore"] { order: 4; }`,
+        [data-testid="BottomBar"] nav > a[href="/explore"] { order: 4; }
+        ${XBAR} > div:has(> a[href="/home"]) { order: 1; }
+        ${XBAR} > div:has(> a[href="/notifications"]) { order: 2; }
+        ${XBAR} > [data-ta-tab="likes"] { order: 3; }
+        ${XBAR} > div:has(> a[href="/explore"]) { order: 4; }`,
       run() {
+        // The rewritten x.com's tab bar.
+        const xSearch = document.querySelector(`${XBAR} > div > a[href="/explore"]`);
+        if (xSearch) {
+          const wrap = xSearch.parentElement;
+          let tab = wrap.parentElement.querySelector(':scope > [data-ta-tab="likes"]');
+          if (!tab) {
+            tab = wrap.cloneNode(true);
+            tab.dataset.taTab = 'likes';
+            const a = tab.querySelector('a');
+            a.setAttribute('href', '/i/history/likes');
+            a.setAttribute('aria-label', learnedLabel('likes', 'Likes'));
+            onPlainClick(a, () => spaNavigate('/i/history/likes'));
+            wrap.after(tab);
+          }
+          const onLikes = location.pathname === '/i/history/likes';
+          const a = tab.querySelector('a');
+          setXNavActive(a, onLikes);
+          const icons = a.querySelectorAll('svg[data-icon], svg[data-ta-icon]');
+          if (icons.length > 1) setXIcons(a, HEART_PATH, HEART_FILLED_PATH);
+          else setXIcons(a, onLikes ? HEART_FILLED_PATH : HEART_PATH);
+          return;
+        }
         const search = document.querySelector('[data-testid="BottomBar"] nav > a[href="/explore"]');
         if (!search) return;
         let tab = search.parentElement.querySelector('[data-testid="ta-tab-likes"]');
@@ -997,6 +1142,8 @@
         [data-testid="BottomBar"] :is(${HIDDEN_MENU_LINKS}),
         :is([data-testid="Dropdown"], ${MOBILE_DRAWER}) div:has(> :is(${HIDDEN_MENU_LINKS})),
         ${XNAV} > :is(${HIDDEN_MENU_LINKS}),
+        ${XBAR} > div:has(> :is(${HIDDEN_MENU_LINKS})),
+        ${XDRAWER} nav > :is(${HIDDEN_MENU_LINKS}),
         [data-slot="xds-menu-content"] div:has(> :is(${HIDDEN_MENU_LINKS})),
         header[data-page-header] a[href^="/i/premium"] {
           display: none !important;
@@ -1485,7 +1632,8 @@
           : 'cubic-bezier(0.15, 0.75, 0.35, 1)';
         // With reduced motion asked for, x.com's carousel switches photos
         // instantly, and so does this.
-        const narrow = () => !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]');
+        const narrow = () =>
+          !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]') || !!document.querySelector(XBAR)?.getClientRects().length;
         const timing = () =>
           matchMedia('(prefers-reduced-motion: reduce)').matches
             ? { out: 0, in: 0, back: 0 }
@@ -1499,9 +1647,12 @@
         // one, so it's found by position, not by index. Ignores a shift this
         // script applied (taShift), since x.com may reuse a slid-out element
         // for the next post.
+        // In the rewritten x.com, the viewer's pager holds the shown slide.
         const shownSlide = () =>
-          [...document.querySelectorAll('[data-testid="swipe-to-dismiss"]')]
-            .map((s) => s.parentElement)
+          [
+            ...[...document.querySelectorAll('[data-testid="swipe-to-dismiss"]')].map((s) => s.parentElement),
+            ...document.querySelectorAll('[role="dialog"] [style*="--pager-drag-offset"] > *'),
+          ]
             .find((el) => {
               const left = el.getBoundingClientRect().left - Number(el.dataset.taShift ?? 0);
               return Math.abs(left) < innerWidth / 2;
@@ -1597,7 +1748,40 @@
 
         // Keeps x.com's history state, which in the wide layout records the
         // page behind the viewer's modal, so closing it still returns there.
+        // The rewritten x.com shows the viewer as a route masked over the
+        // grid: its real location is the grid's, with the item in an @modal
+        // parameter, kept in the history state. Stepping rewrites both and
+        // tells x.com's router. Its last viewer state is kept, to reopen the
+        // viewer after a trip to the grid.
+        let xViewerState = null;
+        const xGo = (href) => {
+          const router = findXRouter(document.querySelector('[role="dialog"]') ?? document.body.firstElementChild);
+          if (!router) return false;
+          if (history.state?.__tempLocation?.search?.includes('%40modal=')) xViewerState = JSON.parse(JSON.stringify(history.state));
+          const [, id] = href.match(VIEWER) ?? [];
+          let path = href;
+          let state = {};
+          if (id) {
+            if (!xViewerState) return false;
+            state = JSON.parse(JSON.stringify(xViewerState));
+            const temp = state.__tempLocation;
+            const params = new URLSearchParams(temp.search);
+            params.set('@modal', href);
+            temp.search = temp.searchStr = `?${params}`;
+            temp.href = temp.pathname + temp.search;
+            const filter = params.get('filter');
+            temp.publicHref = path = filter ? `${href}?filter=${filter}` : href;
+            for (const s of [state, temp.state ?? {}]) {
+              delete s.mediaViewerPreview;
+              s.mediaViewerRevealedRestId = id;
+            }
+          }
+          Reflect.apply(pageObject(router.history).replace, pageObject(router.history), [path, toPageObject(state)]);
+          return true;
+        };
         const go = (href, state = history.state) => {
+          if (VIEWER.test(location.pathname) && document.querySelector('[data-slot="xds-modal-surface"]') && xGo(href)) return;
+          if (xViewerState && xGo(href)) return;
           history.replaceState(state, '', href);
           firePopstate();
         };
@@ -1780,7 +1964,24 @@
         // in from the tiles on screen, in their order: before the first
         // known tile, after the known tile above them, or at the end when no
         // tile on screen is known.
-        const onScreen = [...document.querySelectorAll('[data-testid="primaryColumn"] a[href*="/status/"]')]
+        const filter = new URLSearchParams(location.search).get('filter') === 'video' ? 'video' : 'photo';
+        // The rewritten x.com renders the tab's first page on its server, so
+        // its items come from its Relay store, in post order (newest first).
+        const grid = document.querySelector('main a[href*="/status/"], [data-testid="primaryColumn"] a[href*="/status/"]');
+        if (grid && !grid.closest('[data-testid="primaryColumn"]')) {
+          scanRelayPosts(grid);
+          const handle = m[1].toLowerCase();
+          let added = false;
+          for (const entry of postMedia.values()) {
+            if (entry.author?.toLowerCase() !== handle || !entry.kinds?.has(filter) || !entry.first || list.includes(entry.first)) continue;
+            list.push(entry.first);
+            added = true;
+          }
+          const idOf = (href) => BigInt(href.match(/\/status\/(\d+)/)?.[1] ?? 0);
+          if (added) list.sort((a, b) => (idOf(b) > idOf(a) ? 1 : idOf(b) < idOf(a) ? -1 : 0));
+        }
+        const onScreen = [...document.querySelectorAll('[data-testid="primaryColumn"] a[href*="/status/"], main a[href*="/status/"]')]
+          .filter((a) => !a.closest('article'))
           .map((a) => a.getAttribute('href'))
           .filter((href) => /\/status\/\d+\/(?:photo|video)\/\d+$/.test(href));
         if (onScreen.every((href) => list.includes(href))) return;
@@ -1820,6 +2021,7 @@
         const id = location.pathname.match(/^\/([^/]+)\/status\/(\d+)\/(?:photo|video)\/\d+$/)?.[2];
         const items = profileMedia.hrefs;
         const at = id ? items.findIndex((h) => h.includes(`/status/${id}/`)) : -1;
+        if (at >= 0 && !profiles.has(profileMedia.key.split('/')[1]?.toLowerCase())) scanRelayPosts(document.querySelector('[role="dialog"]'));
         const profile = profiles.get(profileMedia.key.split('/')[1]?.toLowerCase());
         if (at < 0 || !profile || Number.isNaN(profile.joined)) {
           // Kept through a swipe, which passes through moments without a
@@ -1840,9 +2042,14 @@
         // to the row around it that spans the photo's pane (the whole screen
         // in the narrow layout; the photo side of the wide layout's modal).
         const group = [...document.querySelectorAll('[role="group"]')].find(
-          (g) => g.querySelector('[data-testid="reply"]') && g.getBoundingClientRect().top > innerHeight / 2,
+          (g) =>
+            g.querySelector('[data-testid="reply"], [data-engagement-action="reply"]') &&
+            !g.closest('article') &&
+            g.getBoundingClientRect().top > innerHeight / 2,
         );
-        const pane = document.querySelector('[data-testid="swipe-to-dismiss"]')?.parentElement;
+        const pane =
+          document.querySelector('[data-testid="swipe-to-dismiss"]')?.parentElement ??
+          document.querySelector('[role="dialog"] [style*="--pager-drag-offset"]');
         const paneWidth = Math.min(pane?.getBoundingClientRect().width || innerWidth, innerWidth);
         let host = group;
         while (host && host.getBoundingClientRect().width < paneWidth - 1) host = host.parentElement;
@@ -1936,7 +2143,9 @@
       name: 'web-app-top-edge',
       run() {
         const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-        const narrow = !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]');
+        const narrow =
+          !!document.querySelector('[data-testid="BottomBar"] a[href="/home"]') ||
+          !!document.querySelector(XBAR)?.getClientRects().length;
         let strip = document.getElementById('ta-top-edge');
         if (!standalone || narrow) {
           strip?.remove();
@@ -1948,7 +2157,9 @@
           strip.setAttribute('aria-hidden', 'true');
           document.body.append(strip);
         }
-        const color = getComputedStyle(document.body).backgroundColor;
+        let color = getComputedStyle(document.body).backgroundColor;
+        // The rewritten x.com paints its background on <html>.
+        if (/rgba\(.*, 0\)$|transparent/.test(color)) color = getComputedStyle(document.documentElement).backgroundColor;
         if (strip.style.backgroundColor !== color) strip.style.backgroundColor = color;
       },
       css: `
@@ -1977,6 +2188,18 @@
           flex: 0 0 auto !important;
           margin-left: 0 !important;
           margin-right: 0 !important;
+        }
+        /* The rewritten x.com's post bars, whose trailing buttons (Bookmark,
+           Share, Save) share one wrapper, which joins the row. */
+        [role="group"]:has(> [data-engagement-action="reply"]) {
+          justify-content: space-between !important;
+        }
+        [role="group"]:has(> [data-engagement-action="reply"]) > * {
+          flex: 0 0 auto !important;
+        }
+        [role="group"]:has(> [data-engagement-action="reply"]) > :not([data-engagement-action]),
+        [role="group"]:has(> [data-engagement-action="reply"]) > :not([data-engagement-action]) > div {
+          display: contents !important;
         }`,
     },
     {
@@ -2730,3 +2953,4 @@
   if (document.body) start();
   else document.addEventListener('DOMContentLoaded', start, { once: true });
 })();
+

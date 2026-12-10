@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.43
+// @version      0.1.44
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1158,12 +1158,14 @@
       // also marks "Translated from …" lines, which aren't buttons.
       // Also covers other Grok-icon buttons such as "Profile Summary" in the
       // profile header, hover card and (in the narrow layout) top bar, and
-      // links into Grok such as the "Edit image" overlay on hovered photos.
+      // links into Grok such as the "Edit image" overlay on hovered photos,
+      // which on a post's own page links straight to grok.com.
       name: 'hide-grok-buttons',
       css: `
         :is(article[data-testid="tweet"], [data-testid="HoverCard"]) div:has(> button path[d^="${GROK_ICON_PATH_PREFIX}"]),
         :is([data-testid="primaryColumn"], [data-testid="TopNavBar"]) button:has(path[d^="${GROK_ICON_PATH_PREFIX}"]),
         a[href^="/i/grok-redirect"],
+        a[href^="https://grok.com/imagine"],
         button:has(${GROK_ICON}) {
           display: none !important;
         }`,

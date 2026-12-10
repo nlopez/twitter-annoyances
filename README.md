@@ -39,7 +39,7 @@ It works with both of x.com's web layouts: the rewritten one X began rolling out
 
 ### Grok, ads and upsells
 
-- Hides Grok buttons, including the profile header's "Profile Summary".
+- Hides Grok buttons, including the profile header's "Profile Summary" and the "Edit image" button on hovered photos.
 - Hides Grok image generation in the composer.
 - Hides the floating Grok and chat drawers.
 - Hides promoted posts, and every other x.com ad that uBlock Origin's default lists hide: promoted trends, accounts and Explore heroes, ad placements, and "Promoted Post" modules. It also applies those lists' x.com request rules: ads are cut from timeline responses before x.com shows or counts them, telemetry and analytics requests fail as if blocked, x.com's viewer pings get an empty reply, its "ad blocker detected" notice never loads, and the Global Privacy Control signal reads as off (as EasyPrivacy sets it). It works without uBlock Origin, such as in iOS home screen web apps; browser-sent CSP reports are the one request it can't stop.

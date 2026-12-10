@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.41
+// @version      0.1.42
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -862,6 +862,10 @@
               a.querySelector(':scope > div').textContent = label;
               const navSvg = navLink.querySelector('svg[data-icon]');
               if (navSvg) a.querySelector('svg').replaceWith(navSvg.cloneNode(true));
+              // The menu highlights hovered items through data-highlighted,
+              // which it only sets on items it rendered itself.
+              a.addEventListener('pointerenter', () => a.setAttribute('data-highlighted', ''));
+              a.addEventListener('pointerleave', () => a.removeAttribute('data-highlighted'));
               onPlainClick(a, () => {
                 document.querySelector(`${XNAV} > button[aria-haspopup="menu"]`)?.click();
                 navLink.click();

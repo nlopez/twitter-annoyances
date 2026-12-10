@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.44
+// @version      0.1.45
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -2207,6 +2207,29 @@
         [role="group"]:has(> [data-engagement-action="reply"]) > :not([data-engagement-action]) > div {
           display: contents !important;
         }`,
+    },
+    {
+      // Expands long posts ("Show more") and collapsed reply threads ("Show
+      // replies") in place, as if clicked. "Show probable spam" stays
+      // collapsed: it lacks the three-dot thread line "Show replies" has.
+      name: 'auto-expand',
+      run() {
+        const buttons = document.querySelectorAll(
+          [
+            // The rewritten x.com's "Show more": the only text-only button
+            // carrying a lang attribute.
+            'button[type="button"][lang]:not(:has(*))',
+            'button[data-testid="tweet-text-show-more-link"]',
+            'button[data-navigation-stop]:has(span.size-0\\.5 + span.size-0\\.5 + span.size-0\\.5)',
+          ]
+            .map((s) => `${s}:not([data-ta-expanded])`)
+            .join(', '),
+        );
+        for (const button of buttons) {
+          button.setAttribute('data-ta-expanded', '');
+          button.click();
+        }
+      },
     },
     {
       // A Save button before Share in the action bar of posts with photos or

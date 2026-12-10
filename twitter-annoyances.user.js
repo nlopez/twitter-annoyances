@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.42
+// @version      0.1.43
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -798,6 +798,13 @@
            icon-only layout, 1 the labeled one. */
         [class*="[--x-sidebar-expanded:"] {
           --x-sidebar-expanded: 0 !important;
+          margin-inline-start: auto !important;
+        }
+        /* Its slot keeps the labeled rail's width, so the main column stays
+           where x.com puts it, and the rail sits at the slot's end, beside
+           the main column. */
+        :has(> [class*="[--x-sidebar-expanded:"]) {
+          width: calc(72px + 184px * var(--x-sidebar-wide, 0)) !important;
         }
         ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div::before {
           content: "";
@@ -809,20 +816,13 @@
         }`,
     },
     {
-      // Every ancestor of the search form hides its children that don't
-      // contain the form, leaving only the search box in the sidebar.
-      name: 'sidebar-search-only',
+      // Hidden rather than removed, so the main column keeps the position and
+      // width x.com gives it beside the right column.
+      name: 'hide-right-column',
       css: `
-        [data-testid="sidebarColumn"] :has(> * form[role="search"]) > :not(:has(form[role="search"])) {
-          display: none !important;
-        }
-        /* Pages like /explore put search in the main column instead. */
-        [data-testid="sidebarColumn"]:not(:has(form[role="search"])) > * {
-          display: none !important;
-        }
-        ${XASIDE} :has(> * form[role="search"]) > :not(:has(form[role="search"])),
-        ${XASIDE}:not(:has(form[role="search"])) > * {
-          display: none !important;
+        [data-testid="sidebarColumn"],
+        ${XASIDE} {
+          visibility: hidden !important;
         }`,
     },
     {

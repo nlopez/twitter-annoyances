@@ -29,12 +29,12 @@ It works with both of x.com's web layouts: the rewritten one X began rolling out
 ### Navigation
 
 - Shows the old Twitter bird in place of the X logo, with the script's version next to it, linking to this repository.
-- Keeps the sidebar narrow and icon-only at every window width, as x.com shows it on smaller windows.
+- Keeps the sidebar narrow and icon-only at every window width, as x.com shows it on smaller windows, without moving the main column.
 - Moves Explore, Chat, X Money, Creator Studio and Articles out of the sidebar into the **More** menu.
 - Hides Calls, Grok, Premium, Business and Ads from the sidebar, the **More** menu and the mobile drawer.
 - Adds **Settings and privacy** to the sidebar.
 - Adds a heart link to your likes, which fills in while you're on that page.
-- Shows only the search box in the right sidebar.
+- Hides the right column (search, trends, suggestions and footer), leaving the main column where x.com puts it.
 - On narrow (mobile) layouts, moves Chat from the bottom tab bar into the drawer opened from your avatar, adds Likes to the drawer, and orders the tab bar Home, Notifications, Likes, Search.
 
 ### Grok, ads and upsells

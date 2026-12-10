@@ -46,7 +46,7 @@ It works with both of x.com's web layouts: the rewritten one X began rolling out
 - Hides "Discover more", the posts from across X that x.com adds below a post's replies.
 - Hides the "Who to follow" account suggestions x.com mixes into the home, profile and search timelines.
 - Hides other X Money buttons, such as the one next to **Edit profile**.
-- Hides the "You aren't verified yet" box on your profile.
+- Hides the "You aren’t verified yet" / "Get verified" box on profiles.
 
 ### Behavior
 

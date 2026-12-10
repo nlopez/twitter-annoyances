@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.45
+// @version      0.1.46
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1173,11 +1173,14 @@
     {
       // The "You aren't verified yet" box on your own profile has no test ID;
       // its link to the Premium sign-up page is the stable marker. Only hide
-      // siblings of the profile header, never the header or posts.
+      // siblings of the profile header, never the header or posts. The
+      // redesigned profile (any account's) shows it as a design-system callout;
+      // hide its margin wrapper too.
       name: 'hide-profile-verify-upsell',
       css: `
         [data-testid="primaryColumn"] :has(> * [data-testid="UserName"])
-          > :has(a[href="/i/premium_sign_up"]):not(:has([data-testid="UserName"], article)) {
+          > :has(a[href="/i/premium_sign_up"]):not(:has([data-testid="UserName"], article)),
+        main div:has(> [data-slot="xds-callout"] a[href="/i/premium_sign_up"]) {
           display: none !important;
         }`,
     },

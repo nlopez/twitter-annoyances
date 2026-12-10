@@ -47,6 +47,7 @@ It works with both of x.com's web layouts: the rewritten one X began rolling out
 - Hides the "Who to follow" account suggestions x.com mixes into the home, profile and search timelines.
 - Hides other X Money buttons, such as the one next to **Edit profile**.
 - Hides the "You aren’t verified yet" / "Get verified" box on profiles.
+- Closes Premium upsell popups, such as "Want more people to see your reply?" after you reply.
 
 ### Behavior
 

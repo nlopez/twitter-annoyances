@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.46
+// @version      0.1.47
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1183,6 +1183,26 @@
         main div:has(> [data-slot="xds-callout"] a[href="/i/premium_sign_up"]) {
           display: none !important;
         }`,
+    },
+    {
+      // Premium upsell modals, such as "Want more people to see your reply?"
+      // after posting a reply: their main action links to a Premium page.
+      // Hidden so they never flash, then dismissed ("Maybe later") so x.com
+      // drops its backdrop, scroll lock and focus trap.
+      name: 'dismiss-premium-upsell-modal',
+      css: `
+        [data-base-ui-portal]:has([data-slot="xds-modal-footer-actions"] > a[href^="/i/premium"]) {
+          display: none !important;
+        }`,
+      run() {
+        const dismiss = document.querySelectorAll(
+          '[data-slot="xds-modal-footer-actions"]:has(> a[href^="/i/premium"]) > button[data-slot="xds-button"]:not([data-ta-dismissed])',
+        );
+        for (const button of dismiss) {
+          button.setAttribute('data-ta-dismissed', '');
+          button.click();
+        }
+      },
     },
     {
       // Composer toolbar, both inline on Home and in the Post dialog.

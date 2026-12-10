@@ -24,6 +24,8 @@ The list removes the `s`, `t` and `a` tracking params X adds to shared links, be
 
 ## What the userscript does
 
+It works with both of x.com's web layouts: the rewritten one X began rolling out in November 2026, and the one before it. In the rewritten layout, the profile Media tab features (opening on Photos, swiping through the tab and its progress line), the narrow (mobile) layout's tab bar and drawer, the iOS web app's top edge and the rate-limit note aren't supported yet.
+
 ### Navigation
 
 - Shows the old Twitter bird in place of the X logo, with the script's version next to it, linking to this repository.

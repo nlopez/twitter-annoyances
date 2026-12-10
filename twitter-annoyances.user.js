@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.39
+// @version      0.1.40
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -87,6 +87,68 @@
     return { text: text.trim(), hashtags: (entities.hashtags ?? []).map((h) => h.text).filter(Boolean) };
   };
 
+  // The rewritten x.com renders profiles and posts on its server, so their
+  // data never arrives as a GraphQL response; it sits in the page's Relay
+  // store, found through React's context above any rendered element.
+  let relayEnvironment = null;
+  const relayStore = (el) => {
+    if (!relayEnvironment && el) {
+      const node = pageObject(el);
+      const fiberKey = Object.keys(node).find((k) => k.startsWith('__reactFiber$'));
+      for (let fiber = fiberKey && node[fiberKey]; fiber; fiber = fiber.return) {
+        const env = fiber.memoizedProps?.value?.environment;
+        if (typeof env?.getStore === 'function') {
+          relayEnvironment = env;
+          break;
+        }
+      }
+    }
+    return relayEnvironment?.getStore().getSource();
+  };
+  // A Relay record, copied into the script's own scope (in Firefox's content
+  // mode, the page's arrays don't read as arrays).
+  const relayRecord = (source, id) => {
+    const record = source.get(id);
+    return record ? JSON.parse(JSON.stringify(record)) : record;
+  };
+  // A Relay record with its references followed, as plain data.
+  const relayValue = (source, value, depth = 0) => {
+    if (value === null || typeof value !== 'object') return value;
+    if (depth > 24) return null;
+    if (Array.isArray(value)) return value.map((v) => relayValue(source, v, depth));
+    if (typeof value.__ref === 'string') return relayValue(source, relayRecord(source, value.__ref), depth + 1);
+    if (Array.isArray(value.__refs)) return value.__refs.map((ref) => relayValue(source, relayRecord(source, ref), depth + 1));
+    const out = {};
+    for (const key of Object.keys(value)) if (!key.startsWith('$r:') && !key.startsWith('__')) out[key] = relayValue(source, value[key], depth + 1);
+    return out;
+  };
+  // A post's media entry (as postMedia holds it) from the Relay store.
+  const relayPostMedia = (id, el) => {
+    const source = relayStore(el);
+    const ref = source && relayRecord(source, `TweetResults:${id}`)?.result?.__ref;
+    if (!ref) return null;
+    let tweet = relayValue(source, relayRecord(source, ref));
+    tweet = tweet?.tweet ?? tweet;
+    const details = tweet?.details ?? {};
+    const note = tweet?.note_tweet?.note_tweet_results?.result;
+    // The shown part of the text, without the trailing media link.
+    const range = details.display_text_range;
+    let text = note?.text ?? (range ? Array.from(details.full_text ?? '').slice(range[0], range[1]).join('') : details.full_text ?? '');
+    for (const u of [...(tweet?.url_entities ?? []), ...(note?.entity_set?.urls ?? [])]) {
+      if (u?.url && u.expanded_url) text = text.replaceAll(u.url, u.expanded_url);
+    }
+    const items = (tweet?.media_entities2 ?? tweet?.legacy?.extended_entities?.media ?? []).map(fullSizeMedia);
+    if (!items.length) return null;
+    const entry = {
+      author: tweet?.core?.user_results?.result?.core?.screen_name,
+      text: text.trim(),
+      hashtags: (details.hashtag_entities ?? note?.entity_set?.hashtags ?? []).map((h) => h?.text).filter(Boolean),
+      items,
+    };
+    postMedia.set(id, entry);
+    return entry;
+  };
+
   // The Media tab last shown: its URL and its list. busy while a swipe moves
   // between items, so the progress line doesn't flicker in between.
   const profileMedia = { key: '', hrefs: [], busy: false };
@@ -95,6 +157,18 @@
   // GraphQL requests succeeds; explain-rate-limit-errors wraps
   // XMLHttpRequest for them.
   const graphqlListeners = [];
+  // The operation name of a GraphQL request URL: x.com/i/api/graphql/<id>/<op>,
+  // or api.x.com/graphql/<id>/<op> in the rewritten x.com.
+  const graphqlOp = (url) => url?.match(/^(?:https?:\/\/(?:[\w-]+\.)*(?:x|twitter)\.com)?(?:\/i\/api)?\/graphql\/[^/]+\/([^/?]+)/)?.[1];
+  const notifyGraphql = (op, json) => {
+    for (const listener of graphqlListeners) {
+      try {
+        listener(op, json);
+      } catch (err) {
+        console.error('[twitter-annoyances] graphql listener:', err);
+      }
+    }
+  };
 
   // Profiles x.com has loaded, by lowercase handle: { mediaTweets, joined }.
   const profiles = new Map();
@@ -169,6 +243,62 @@
 
   const NAV = 'header nav[role="navigation"]';
 
+  // The rewritten x.com (rolling out from November 2026) has no test IDs; its
+  // markup is matched by structure, data-* attributes and icon names instead.
+  // The left rail's nav, and the "More" menu (the menu holding Settings).
+  const XNAV = '[data-rail-overflow] > nav';
+  const XMENU = '[data-slot="xds-menu-content"]:has(a[href="/settings"])';
+  const XPROFILE_LINK = `${XNAV} > a:has(svg[data-icon="icon-person"])`;
+  // The right column, the one holding the footer links.
+  const XASIDE = 'aside:has(a[href$="x.com/tos"])';
+  const X_LOGO = 'svg[data-icon="icon-logo-x"]';
+  const GROK_ICON = ':is(svg[data-icon^="icon-logo-grok"], use[href^="#icon-logo-grok"])';
+
+  // Add a nav link to the rewritten x.com's rail, built from a copy of the
+  // Profile link. Its two icons (outline, and filled while active) get the
+  // given paths. Rebuilt when x.com re-renders the rail or the label changes.
+  const ensureXNavItem = ({ key, href, iconPath, activePath = iconPath, label, after }) => {
+    const profile = document.querySelector(XPROFILE_LINK);
+    if (!profile) return null;
+    const existing = profile.parentElement.querySelector(`:scope > [data-ta-nav="${key}"]`);
+    let anchor = after(profile) ?? profile;
+    if (anchor === existing) anchor = existing.previousElementSibling;
+    if (existing && existing.previousElementSibling === anchor && existing.getAttribute('aria-label') === label) return existing;
+    existing?.remove();
+    const a = profile.cloneNode(true);
+    a.setAttribute('href', href);
+    a.setAttribute('aria-label', label);
+    a.dataset.taNav = key;
+    a.classList.remove('active');
+    a.removeAttribute('data-status');
+    a.removeAttribute('aria-current');
+    a.querySelectorAll('svg[data-icon]').forEach((svg, i) => {
+      svg.removeAttribute('data-icon');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.innerHTML = `<path d="${i ? activePath : iconPath}"></path>`;
+    });
+    const text = a.querySelector('[data-label]');
+    if (text) {
+      text.textContent = label;
+      text.dataset.label = label;
+    }
+    onPlainClick(a, () => spaNavigate(href));
+    anchor.after(a);
+    return a;
+  };
+  // Show a rail link as x.com shows the current page's.
+  const setXNavActive = (a, active) => {
+    if (!a) return;
+    a.classList.toggle('active', active);
+    if (active) {
+      setAttr(a, 'data-status', 'active');
+      setAttr(a, 'aria-current', 'page');
+    } else {
+      a.removeAttribute('data-status');
+      a.removeAttribute('aria-current');
+    }
+  };
+
   // Add a nav link built from a copy of the Profile link so it matches the
   // native items. Rebuilt when the nav switches between icon-only and labeled
   // layouts, when the label changes, or when it ends up out of place.
@@ -225,7 +355,7 @@
     { key: 'explore', selector: 'a[href="/explore"]' },
     { key: 'chat', selector: 'a[href="/i/chat"]' },
     // X Money is matched by icon; its label is localized.
-    { key: 'money', selector: MONEY_BUTTON },
+    { key: 'money', selector: MONEY_BUTTON, x: 'a[href="/i/money"]' },
     { key: 'creator-studio', selector: 'a[href="/i/jf/creators/studio"]' },
     { key: 'articles', selector: 'a[href="/compose/articles"]' },
   ];
@@ -323,7 +453,10 @@
     for (let fiber = fiberKey && el[fiberKey], i = 0; fiber && i < 40; fiber = fiber.return, i++) {
       const props = fiber.memoizedProps;
       if (props && typeof props === 'object' && 'promotedContent' in props) return !!props.promotedContent;
+      // The rewritten x.com's posts.
+      if (props && typeof props === 'object' && 'promotion' in props) return !!props.promotion;
     }
+    if (!article.matches('[data-testid="tweet"]')) return false;
     return !article.querySelector('time');
   };
 
@@ -346,7 +479,8 @@
     /^https?:\/\/abs\.twimg\.com\/responsive-web\/client-web\/loader\.HomeTimelineAdblockNotice/,
   ];
   // Requests uBlock Origin answers with an empty success instead (prevent-xhr).
-  const STUBBED_REQUESTS = ['/api/1.1/flow/viewer.json', '/api/1.1/flow/timeline.json', '/api/1.1/graphql/viewer_context.json'];
+  // The rewritten x.com sends them to api.x.com/1.1/ instead of x.com/i/api/1.1/.
+  const STUBBED_REQUESTS = ['/1.1/flow/viewer.json', '/1.1/flow/timeline.json', '/1.1/graphql/viewer_context.json'];
   // [URL part, JSON path] pairs, mostly from uBlock Origin's json-prune rules
   // for x.com: timeline entries carrying promoted metadata are removed, and
   // so are the "Discover more" module under a post's replies and the "Who to
@@ -364,6 +498,17 @@
     ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].content.items.[].item.content.promoted_metadata'],
     ['/UserTweets', 'data.user.result.timeline_v2.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
     ['/ImmersiveMedia', 'data.immersiveMedia.timeline.instructions.[].entries.[-].content.itemContent.promotedMetadata'],
+    // The rewritten x.com's timelines name the entry ID entry_id, and nest
+    // promoted posts' metadata in content.content.
+    ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].entry_id^=tweetdetailrelatedtweets-'],
+    ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].entry_id^=who-to-follow-'],
+    ['/User', 'data.user.result.*.timeline.instructions.[].entries.[-].entry_id^=who-to-follow-'],
+    ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].entry_id^=who-to-follow-'],
+    ['/Home', 'data.home.home_timeline_urt.instructions.[].entries.[-].content.content.promotedMetadata'],
+    ['/SearchTimeline', 'data.search_by_raw_query.search_timeline.timeline.instructions.[].entries.[-].content.content.promotedMetadata'],
+    ['/TweetDetail', 'data.threaded_conversation_with_injections_v2.instructions.[].entries.[-].content.items.[].item.content.promotedMetadata'],
+    ['/UserTweets', 'data.user.result.timeline_v2.timeline.instructions.[].entries.[-].content.content.promotedMetadata'],
+    ['/UserTweets', 'data.user.result.*.timeline.instructions.[].entries.[-].content.content.promotedMetadata'],
   ];
   // Whether a json-prune path exists in obj, removing the array elements
   // marked `[-]` that contain the rest of it. `[]` is any element, `*` any
@@ -445,9 +590,14 @@
       // paint and survives x.com re-rendering the logo.
       name: 'version-badge',
       run() {
+        // In the rewritten x.com, the visible X logo's parent: the narrow
+        // layout's top bar or the rail.
+        const xLogo = [...document.querySelectorAll(`a[href="/home"]:has(${X_LOGO})`)].find((a) => a.getClientRects().length);
+        xLogo?.parentElement.setAttribute('data-ta-badge-host', xLogo.closest('header') ? 'top' : 'rail');
         const host =
           document.querySelector('[data-testid="TopNavBar"]') ??
-          document.querySelector(`${NAV_COLUMN} h1:has(> a[href="/home"])`);
+          document.querySelector(`${NAV_COLUMN} h1:has(> a[href="/home"])`) ??
+          xLogo?.parentElement;
         if (!host) return;
         let badge = document.getElementById('ta-version-badge');
         if (badge?.parentElement === host) return;
@@ -472,7 +622,8 @@
         host.append(badge);
       },
       css: `
-        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg:has(path[d^="${X_LOGO_PATH_PREFIX}"]) {
+        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg:has(path[d^="${X_LOGO_PATH_PREFIX}"]),
+        a[href="/home"] ${X_LOGO} {
           background-color: currentColor;
           -webkit-mask: url("data:image/svg+xml,${encodeURIComponent(
             `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${BIRD_PATH}"/></svg>`,
@@ -481,7 +632,8 @@
             `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${BIRD_PATH}"/></svg>`,
           )}") center / contain no-repeat;
         }
-        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg path[d^="${X_LOGO_PATH_PREFIX}"] {
+        :is([data-testid="TopNavBar"], ${NAV_COLUMN} h1) svg path[d^="${X_LOGO_PATH_PREFIX}"],
+        a[href="/home"] ${X_LOGO} > * {
           visibility: hidden;
         }
         /* A link to the script's repository. The padding is a bigger tap
@@ -504,8 +656,19 @@
           left: calc(50% + 12px);
           transform: translateY(-50%);
         }
-        ${NAV_COLUMN} h1:has(> #ta-version-badge) {
+        ${NAV_COLUMN} h1:has(> #ta-version-badge),
+        [data-ta-badge-host]:has(> #ta-version-badge) {
           position: relative;
+        }
+        [data-ta-badge-host="top"] > #ta-version-badge {
+          top: 50%;
+          left: calc(50% + 14px);
+          transform: translateY(-50%);
+        }
+        [data-ta-badge-host="rail"] > #ta-version-badge {
+          top: calc(100% - 12px);
+          left: 50%;
+          transform: translateX(-50%);
         }
         /* The icon-only nav is too narrow for it beside the bird, so it goes
            under it. */
@@ -547,6 +710,11 @@
         ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div {
           justify-content: center !important;
         }
+        /* The rewritten x.com sizes its rail from this variable: 0 is its
+           icon-only layout, 1 the labeled one. */
+        [class*="[--x-sidebar-expanded:"] {
+          --x-sidebar-expanded: 0 !important;
+        }
         ${LABELED_NAV_COLUMN} [data-testid="SideNav_NewTweet_Button"] > div::before {
           content: "";
           width: 24px;
@@ -567,13 +735,18 @@
         /* Pages like /explore put search in the main column instead. */
         [data-testid="sidebarColumn"]:not(:has(form[role="search"])) > * {
           display: none !important;
+        }
+        ${XASIDE} :has(> * form[role="search"]) > :not(:has(form[role="search"])),
+        ${XASIDE}:not(:has(form[role="search"])) > * {
+          display: none !important;
         }`,
     },
     {
       name: 'hide-floating-drawers',
       css: `
         [data-testid="GrokDrawer"],
-        [data-testid="chat-drawer-root"] {
+        [data-testid="chat-drawer-root"],
+        [data-slot="xds-dock"] {
           display: none !important;
         }`,
     },
@@ -581,8 +754,39 @@
       // Hide the nav links; the "More" menu gets copies that navigate the
       // same way. The originals stay in the DOM so their icons can be reused.
       name: 'move-nav-items-to-more-menu',
-      css: MOVED_TO_MENU.map(({ selector }) => `${NAV_COLUMN} ${selector}`).join(',\n') + ' { display: none !important; }',
+      css:
+        MOVED_TO_MENU.flatMap(({ selector, x = selector }) => [`${NAV_COLUMN} ${selector}`, `${XNAV} > ${x}`]).join(',\n') +
+        ' { display: none !important; }',
       run() {
+        // The rewritten x.com's menu. Its items navigate by clicking the
+        // hidden rail links, so x.com's router handles them as its own.
+        const xSettings = document.querySelector(`${XMENU} a[href="/settings"]`);
+        if (xSettings) {
+          rememberLabel('settings', xSettings.textContent.trim());
+          const template = xSettings.parentElement;
+          const list = template.parentElement;
+          if (list.querySelector('[data-ta-moved]')) return;
+          list.prepend(
+            ...MOVED_TO_MENU.flatMap(({ key, selector, x = selector }) => {
+              const navLink = document.querySelector(`${XNAV} > ${x}`);
+              if (!navLink) return [];
+              const label = navLink.querySelector('[data-label]')?.textContent.trim() || navLink.getAttribute('aria-label') || key;
+              const item = template.cloneNode(true);
+              const a = item.querySelector('a');
+              a.setAttribute('href', navLink.getAttribute('href'));
+              a.dataset.taMoved = key;
+              a.querySelector(':scope > div').textContent = label;
+              const navSvg = navLink.querySelector('svg[data-icon]');
+              if (navSvg) a.querySelector('svg').replaceWith(navSvg.cloneNode(true));
+              onPlainClick(a, () => {
+                document.querySelector(`${XNAV} > button[aria-haspopup="menu"]`)?.click();
+                navLink.click();
+              });
+              return [item];
+            }),
+          );
+          return;
+        }
         const settings = document.querySelector(MENU_SETTINGS);
         if (!settings) return;
         rememberLabel('settings', settings.textContent.trim());
@@ -628,7 +832,8 @@
       // "Edit profile" (testid ownProfilePaymentsButton).
       name: 'hide-x-money-buttons',
       css: `
-        ${MONEY_BUTTON}:not([data-ta-moved]) {
+        ${MONEY_BUTTON}:not([data-ta-moved]),
+        :is(a, button):has(svg[data-icon^="icon-xmoney"]):not([data-ta-moved]) {
           display: none !important;
         }`,
     },
@@ -637,10 +842,19 @@
       // built from a copy of the Profile link so it matches the other items.
       name: 'settings-in-nav',
       css: `
-        [data-testid="Dropdown"] div:has(> a[data-testid="settings"]) {
+        [data-testid="Dropdown"] div:has(> a[data-testid="settings"]),
+        ${XMENU} div:has(> a[href="/settings"]) {
           display: none !important;
         }`,
       run() {
+        const settings = ensureXNavItem({
+          key: 'settings',
+          href: '/settings',
+          iconPath: GEAR_PATH,
+          label: learnedLabel('settings', 'Settings and privacy'),
+          after: (profile) => profile,
+        });
+        setXNavActive(settings, location.pathname.startsWith('/settings'));
         ensureNavItem({
           testid: 'ta-nav-settings',
           href: '/settings',
@@ -655,8 +869,33 @@
       // after History/Bookmarks.
       name: 'likes-in-nav',
       run() {
-        const tab = document.querySelector('[data-testid="primaryColumn"] [role="tab"][href="/i/history/likes"]');
-        if (tab) rememberLabel('likes', tab.textContent.trim());
+        const tab = document.querySelector(
+          '[data-testid="primaryColumn"] [role="tab"][href="/i/history/likes"], main [role="tablist"] a[href="/i/history/likes"]',
+        );
+        // The rewritten x.com's tabs repeat their label in a hidden copy.
+        if (tab) rememberLabel('likes', (tab.querySelector('span') ?? tab).firstChild?.textContent.trim() || tab.textContent.trim());
+        const onLikes = location.pathname === '/i/history/likes';
+        const heart = ensureXNavItem({
+          key: 'likes',
+          href: '/i/history/likes',
+          iconPath: HEART_PATH,
+          activePath: HEART_FILLED_PATH,
+          label: learnedLabel('likes', 'Likes'),
+          after: () => document.querySelector(`${XNAV} > a[href="/i/history"], ${XNAV} > a[href="/i/bookmarks"]`),
+        });
+        setXNavActive(heart, onLikes);
+        // x.com shows History as the current page on its Likes tab too. Within
+        // /i/history it won't redraw History when leaving Likes, so restore it.
+        const history = document.querySelector(`${XNAV} > a[href="/i/history"]`);
+        if (heart && history) {
+          if (onLikes && history.classList.contains('active')) {
+            history.dataset.taInactive = '';
+            setXNavActive(history, false);
+          } else if (!onLikes && history.hasAttribute('data-ta-inactive')) {
+            delete history.dataset.taInactive;
+            if (location.pathname.startsWith('/i/history')) setXNavActive(history, true);
+          }
+        }
         ensureNavItem({
           testid: 'ta-nav-likes',
           href: '/i/history/likes',
@@ -756,7 +995,10 @@
       css: `
         ${NAV_COLUMN} :is(${HIDDEN_MENU_LINKS}),
         [data-testid="BottomBar"] :is(${HIDDEN_MENU_LINKS}),
-        :is([data-testid="Dropdown"], ${MOBILE_DRAWER}) div:has(> :is(${HIDDEN_MENU_LINKS})) {
+        :is([data-testid="Dropdown"], ${MOBILE_DRAWER}) div:has(> :is(${HIDDEN_MENU_LINKS})),
+        ${XNAV} > :is(${HIDDEN_MENU_LINKS}),
+        [data-slot="xds-menu-content"] div:has(> :is(${HIDDEN_MENU_LINKS})),
+        header[data-page-header] a[href^="/i/premium"] {
           display: none !important;
         }`,
     },
@@ -770,7 +1012,8 @@
       css: `
         :is(article[data-testid="tweet"], [data-testid="HoverCard"]) div:has(> button path[d^="${GROK_ICON_PATH_PREFIX}"]),
         :is([data-testid="primaryColumn"], [data-testid="TopNavBar"]) button:has(path[d^="${GROK_ICON_PATH_PREFIX}"]),
-        a[href^="/i/grok-redirect"] {
+        a[href^="/i/grok-redirect"],
+        button:has(${GROK_ICON}) {
           display: none !important;
         }`,
     },
@@ -789,7 +1032,8 @@
       // Composer toolbar, both inline on Home and in the Post dialog.
       name: 'hide-grok-image-generation',
       css: `
-        [data-testid="toolBar"] [data-testid="grokImgGen"] {
+        [data-testid="toolBar"] [data-testid="grokImgGen"],
+        nav button:has(${GROK_ICON}) {
           display: none !important;
         }`,
     },
@@ -799,14 +1043,15 @@
       // having no timestamp anywhere in the post.
       name: 'hide-promoted-posts',
       run() {
-        for (const article of document.querySelectorAll('article[data-testid="tweet"]:not([data-ta-checked])')) {
+        for (const article of document.querySelectorAll('article:not([data-ta-checked])')) {
           article.setAttribute('data-ta-checked', '');
           if (!isPromoted(article)) continue;
-          article.closest('[data-testid="cellInnerDiv"]')?.setAttribute('data-ta-ad', '');
+          (article.closest('[data-testid="cellInnerDiv"], li') ?? article).setAttribute('data-ta-ad', '');
         }
       },
       css: `
-        [data-testid="cellInnerDiv"][data-ta-ad] {
+        [data-testid="cellInnerDiv"][data-ta-ad],
+        :is(li, article)[data-ta-ad] {
           display: none !important;
         }`,
     },
@@ -937,6 +1182,36 @@
           if (blocked(url)) return pageWindow.Promise.reject(new pageWindow.TypeError('Failed to fetch'));
           if (stubbed(url)) return pageWindow.Promise.resolve(new pageWindow.Response(''));
           const response = Reflect.apply(fetch, pageWindow, [...arguments]);
+          const op = graphqlOp(url);
+          // The rewritten x.com fetches its GraphQL queries instead of using
+          // XMLHttpRequest.
+          if (op) {
+            response.then(
+              toPage((res) => {
+                if (res.status === 429) {
+                  rateLimits.set(op, {
+                    limit: res.headers.get('x-rate-limit-limit') ?? '?',
+                    reset: Number(res.headers.get('x-rate-limit-reset')),
+                    at: Date.now(),
+                  });
+                } else if (res.ok) rateLimits.delete(op);
+                if (!res.ok || !graphqlListeners.length) return;
+                res
+                  .clone()
+                  .text()
+                  .then(
+                    toPage((text) => {
+                      let json;
+                      try {
+                        json = JSON.parse(text);
+                      } catch {}
+                      if (json) notifyGraphql(op, json);
+                    }),
+                  );
+              }),
+              toPage(() => {}),
+            );
+          }
           const paths = pruneRulesFor(url);
           if (!paths.length) return response;
           return response.then(
@@ -1724,8 +1999,13 @@
         // A post's account and ID, from its timestamp's link
         // (/account/status/id).
         const permalinkOf = (article) =>
-          [...article.querySelectorAll('a[href*="/status/"]')]
-            .find((a) => a.querySelector('time'))
+          (
+            [...article.querySelectorAll('a[href*="/status/"]')].find((a) => a.querySelector('time')) ??
+            // The rewritten x.com's timestamp link, which has a tooltip.
+            [...article.querySelectorAll('a[data-base-ui-tooltip-trigger][href*="/status/"]')].find((a) =>
+              /^\/[^/]+\/status\/\d+$/.test(a.getAttribute('href')),
+            )
+          )
             ?.getAttribute('href')
             .match(/^\/([^/]+)\/status\/(\d+)/);
         const postIdOf = (article) => permalinkOf(article)?.[2];
@@ -1738,23 +2018,31 @@
           const [, viewerId, index] = location.pathname.match(VIEWER) ?? [];
           const id = viewer ? viewerId : article && postIdOf(article);
           if (!id) return null;
-          const known = postMedia.get(id);
+          const known = postMedia.get(id) ?? relayPostMedia(id, article ?? button);
           let items;
           if (viewer) {
             // The shown photo or video; the photo on screen if x.com's data
             // hasn't arrived yet.
-            const shown = [...document.querySelectorAll('[data-testid="swipe-to-dismiss"] img[src*="pbs.twimg.com/media/"]')].find(
+            const shown = [
+              ...document.querySelectorAll(
+                '[data-testid="swipe-to-dismiss"] img[src*="pbs.twimg.com/media/"], [role="dialog"] [role="listitem"]:not([inert]) img[src*="pbs.twimg.com/media/"]',
+              ),
+            ].find(
               (img) => Math.abs(img.getBoundingClientRect().left + img.getBoundingClientRect().width / 2 - innerWidth / 2) < innerWidth / 2,
             );
             items = [known?.items[Number(index) - 1] ?? origOf(shown)].filter(Boolean);
           } else {
             items = known?.items.filter(Boolean) ?? [];
-            if (!items.length) items = [...article.querySelectorAll('[data-testid="tweetPhoto"] img')].map(origOf).filter(Boolean);
+            if (!items.length) {
+              items = [...article.querySelectorAll('[data-testid="tweetPhoto"] img, img[src^="https://pbs.twimg.com/media/"]')]
+                .map(origOf)
+                .filter(Boolean);
+            }
           }
           // The viewer's URL starts with the post's account; a post in a
           // timeline names it in its own link.
           const author = known?.author ?? (viewer ? location.pathname.split('/')[1] : permalinkOf(article)?.[1]);
-          const shownText = article?.querySelector('[data-testid="tweetText"]')?.innerText.trim() ?? '';
+          const shownText = article?.querySelector('[data-testid="tweetText"], div[dir="auto"][lang]')?.innerText.trim() ?? '';
           const text = known?.text ?? shownText;
           const hashtags = known?.hashtags ?? [...shownText.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]);
           return items.length ? { id, author, text, hashtags, items } : null;
@@ -2022,7 +2310,14 @@
 
         const setIcon = (button, path, state) => {
           button.dataset.taState = state;
-          button.querySelector('svg > g').innerHTML = `<path d="${path}"></path>`;
+          const g = button.querySelector('svg > g');
+          if (g) g.innerHTML = `<path d="${path}"></path>`;
+          else {
+            // The rewritten x.com draws its icons from a sprite (<use>).
+            const svg = button.querySelector('svg');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.innerHTML = `<path d="${path}"></path>`;
+          }
         };
 
         // The media saved so far, by key, in every tab.
@@ -2116,7 +2411,7 @@
           const bar = button.isConnected
             ? button.closest('[role="group"]')
             : [...document.querySelectorAll('[data-testid="ta-save"]')].find((b) => itemsFor(b)?.id === id)?.closest('[role="group"]');
-          bar?.querySelector('[data-testid="like"]')?.click();
+          bar?.querySelector('[data-testid="like"], [data-engagement-action="like"] button[aria-pressed="false"]')?.click();
         };
 
         // Files fetched for a share that the browser refused (the tap's
@@ -2205,6 +2500,9 @@
         // x.com's styling), without x.com's menu behavior. Inserted just
         // before Share's own wrapper, which some bars group with Bookmark.
         const shareItemIn = (group) => {
+          // The rewritten x.com's Share button, inserted before as it is.
+          const share = group?.querySelector('button[data-engagement-action="share"], [data-engagement-action="share"]:has(> button)');
+          if (share) return share;
           let el = [...group.querySelectorAll('button:not([data-testid="ta-save"])')].at(-1);
           if (!el?.querySelector('svg > g')) return null;
           while (el.parentElement !== group && el.parentElement.children.length === 1) el = el.parentElement;
@@ -2219,9 +2517,18 @@
         this.addButton = (group, scope) => {
           const shareItem = shareItemIn(group);
           if (!shareItem) return;
-          const item = shareItem.cloneNode(true);
+          let item = shareItem.cloneNode(true);
+          if (item.matches('button')) {
+            const wrap = document.createElement('span');
+            wrap.style.display = 'contents';
+            wrap.append(item);
+            item = wrap;
+          }
           const button = item.querySelector('button');
-          for (const attr of ['aria-expanded', 'aria-haspopup']) button.removeAttribute(attr);
+          for (const attr of ['aria-expanded', 'aria-haspopup', 'data-engagement-action', 'data-slot', 'id', 'data-base-ui-tooltip-trigger']) {
+            button.removeAttribute(attr);
+          }
+          item.removeAttribute('data-engagement-action');
           button.setAttribute('aria-label', 'Save media');
           button.dataset.testid = 'ta-save';
           item.dataset.taSaveScope = scope;
@@ -2265,17 +2572,19 @@
           const id = postIdOf(article);
           return (
             !!postMedia.get(id)?.items.some(Boolean) ||
-            !!article.querySelector('[data-testid="tweetPhoto"] img[src*="pbs.twimg.com/media/"]')
+            !!article.querySelector('[data-testid="tweetPhoto"] img[src*="pbs.twimg.com/media/"]') ||
+            (!article.matches('[data-testid="tweet"]') && !!relayPostMedia(id, article)?.items.some(Boolean))
           );
         };
       },
       run() {
         // Action bars only: a group holding Reply and no other group. (The
         // wide layout's media modal is itself a group around everything.)
-        const BAR = '[role="group"]:has([data-testid="reply"]):not(:has([role="group"]))';
+        const BAR = '[role="group"]:has([data-testid="reply"], [data-engagement-action="reply"]):not(:has([role="group"]))';
         const POST_WITH_MEDIA =
-          'article[data-testid="tweet"]:has([data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"])';
-        for (const group of document.querySelectorAll(`${POST_WITH_MEDIA} ${BAR}:not(:has([data-testid="ta-save"]))`)) {
+          'article[data-testid="tweet"]:has([data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"]), ' +
+          'article:not([data-testid]):has(img[src^="https://pbs.twimg.com/"]:is([src*="/media/"], [src*="video_thumb/"]), video)';
+        for (const group of document.querySelectorAll(`:is(${POST_WITH_MEDIA}) ${BAR}:not(:has([data-testid="ta-save"]))`)) {
           if (this.saveable(group.closest('article'))) this.addButton(group, 'post');
         }
         // The media viewer's own bar (not inside a post).
@@ -2341,7 +2650,7 @@
         });
         proto.send = toPage(function () {
           this.addEventListener('loadend', () => {
-            const op = urls.get(this)?.match(/\/i\/api\/graphql\/[^/]+\/([^/?]+)/)?.[1];
+            const op = graphqlOp(urls.get(this));
             if (!op) return;
             if (this.status === 200 && graphqlListeners.length) {
               // Parsed here, in the script's own scope (in Firefox's content
@@ -2350,13 +2659,7 @@
               try {
                 json = JSON.parse(this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText);
               } catch {}
-              for (const listener of json ? graphqlListeners : []) {
-                try {
-                  listener(op, json);
-                } catch (err) {
-                  console.error('[twitter-annoyances] graphql listener:', err);
-                }
-              }
+              if (json) notifyGraphql(op, json);
             }
             if (this.status === 429) {
               rateLimits.set(op, {

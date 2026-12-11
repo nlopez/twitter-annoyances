@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.48
+// @version      0.1.49
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -1473,7 +1473,10 @@
         }
 
         // EasyPrivacy reports the Global Privacy Control signal as off here.
-        Object.defineProperty(navProto, 'globalPrivacyControl', { value: false, configurable: true });
+        // Some browsers (such as Helium) define it as unchangeable.
+        if (Object.getOwnPropertyDescriptor(navProto, 'globalPrivacyControl')?.configurable !== false) {
+          Object.defineProperty(navProto, 'globalPrivacyControl', { value: false, configurable: true });
+        }
       },
     },
     {

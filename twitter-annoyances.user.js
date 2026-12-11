@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.47
+// @version      0.1.48
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -318,7 +318,9 @@
       svg.innerHTML = `<path d="${d}"></path>`;
     });
   };
-  const X_LOGO = 'svg[data-icon="icon-logo-x"]';
+  // The X logo: an icon, or the rail's animated one, drawn as two clipped
+  // strokes (clip paths with generated IDs ending -slash and -backslash).
+  const X_LOGO = ':is(svg[data-icon="icon-logo-x"], svg:has(> defs > clipPath[id$="-backslash"]))';
   const GROK_ICON = ':is(svg[data-icon^="icon-logo-grok"], use[href^="#icon-logo-grok"])';
 
   // Add a nav link to the rewritten x.com's rail, built from a copy of the
@@ -676,7 +678,10 @@
       run() {
         // In the rewritten x.com, the visible X logo's parent: the narrow
         // layout's top bar or the rail.
-        const xLogo = [...document.querySelectorAll(`a[href="/home"]:has(${X_LOGO})`)].find((a) => a.getClientRects().length);
+        // (X_LOGO holds a :has(), which can't nest in another.)
+        const xLogo = [...document.querySelectorAll(`a[href="/home"] ${X_LOGO}`)]
+          .map((svg) => svg.closest('a'))
+          .find((a) => a.getClientRects().length);
         xLogo?.parentElement.setAttribute('data-ta-badge-host', xLogo.closest('header') ? 'top' : 'rail');
         const host =
           document.querySelector('[data-testid="TopNavBar"]') ??
@@ -1306,7 +1311,14 @@
         };
 
         const proto = pageWindow.XMLHttpRequest.prototype;
-        const getter = (name) => Object.getOwnPropertyDescriptor(proto, name).get;
+        // Another extension (such as uBlock Origin's XHR scriptlets) may have
+        // replaced XMLHttpRequest with a subclass, so look up the chain.
+        const getter = (name) => {
+          for (let p = proto; p; p = Object.getPrototypeOf(p)) {
+            const get = Object.getOwnPropertyDescriptor(p, name)?.get;
+            if (get) return get;
+          }
+        };
         const getResponse = getter('response');
         const getResponseText = getter('responseText');
         const getReadyState = getter('readyState');
@@ -2955,7 +2967,14 @@
     },
   ];
 
-  for (const f of fixes) f.init?.();
+  // One fix failing to start shouldn't stop the others.
+  for (const f of fixes) {
+    try {
+      f.init?.();
+    } catch (err) {
+      console.error(`[twitter-annoyances] ${f.name}:`, err);
+    }
+  }
 
   const styleText = fixes.filter((f) => f.css).map((f) => `/* ${f.name} */\n${f.css}`).join('\n');
   if (styleText) {

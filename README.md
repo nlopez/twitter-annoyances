@@ -35,7 +35,7 @@ It works with both of x.com's web layouts: the rewritten one X began rolling out
 - Adds **Settings and privacy** to the sidebar.
 - Adds a heart link to your likes, which fills in while you're on that page.
 - Hides the right column (search, trends, suggestions and footer), leaving the main column where x.com puts it.
-- On narrow (mobile) layouts, moves Chat from the bottom tab bar into the drawer opened from your avatar, adds Likes to the drawer, and orders the tab bar Home, Notifications, Likes, Search.
+- On narrow (mobile) layouts, moves Chat from the bottom tab bar into the drawer opened from your avatar, adds Likes to the drawer, and orders the tab bar Home, Notifications, Likes, Search. The Likes tab looks and moves like x.com's own: the highlight slides to it, it folds away with the others when the bar shrinks to the corner while you scroll, and on Likes the bar shrinks to the heart.
 
 ### Grok, ads and upsells
 

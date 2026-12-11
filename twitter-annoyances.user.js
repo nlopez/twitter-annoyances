@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Annoyances
 // @namespace    https://github.com/nlopez/twitter-annoyances
-// @version      0.1.49
+// @version      0.1.50
 // @description  Fixes assorted x.com annoyances
 // @homepageURL  https://github.com/nlopez/twitter-annoyances
 // @downloadURL  https://raw.githubusercontent.com/nlopez/twitter-annoyances/main/twitter-annoyances.user.js
@@ -305,11 +305,17 @@
   // The narrow layout's bottom tab bar (each tab in its own wrapper), and the
   // drawer opened from the avatar.
   const XBAR = 'nav[data-bottom-bar]';
+  // One of its tabs, by icon (e.g. icon-home, or icon-home-fill while
+  // current). Links can't mark them: while x.com shrinks the bar, its tabs
+  // turn into buttons.
+  const XBAR_TAB = (icon) => `${XBAR} > div:has([data-icon^="${icon}"])`;
   const XDRAWER = '[role="dialog"]:has(nav > a[href="/settings"])';
   // A rewritten-x.com icon pair (outline, and filled while active) drawn as
   // the given paths.
   const setXIcons = (el, path, activePath = path) => {
-    el.querySelectorAll('svg[data-icon], svg[data-ta-icon]').forEach((svg, i, all) => {
+    // Icons are inline (data-icon) or, as in the drawer, drawn from x.com's
+    // sprite (<use>).
+    el.querySelectorAll('svg[data-icon], svg[data-ta-icon], svg:has(> use)').forEach((svg, i, all) => {
       const d = all.length > 1 && i ? activePath : path;
       if (svg.dataset.taIcon === d) return;
       svg.removeAttribute('data-icon');
@@ -442,7 +448,7 @@
   // The narrow layout's drawer (opened from the avatar) and the bottom tab
   // bar links that move into it. X Money is hidden everywhere already.
   const MOBILE_DRAWER = '[role="dialog"]:has(a[data-testid="settings"])';
-  const MOBILE_MOVED = [{ key: 'chat', href: '/i/chat' }];
+  const MOBILE_MOVED = [{ key: 'chat', href: '/i/chat', icon: 'icon-chat' }];
 
   // Some localized labels only exist on particular pages (e.g. "Settings and
   // privacy" while the More menu is open), so remember them for nav items.
@@ -474,6 +480,16 @@
 
   // The label element only exists in the nav's wide layout.
   const navLabel = (link) => link?.querySelector('div[dir]');
+
+  // x.com's spring for its tab bar, as a CSS easing (from its animations).
+  const X_SPRING =
+    'linear(0, 0.0257 2.56%, 0.0896 5.13%, 0.1757 7.69%, 0.2725 10.26%, 0.3718 12.82%, 0.4678 15.38%, 0.5571 17.95%, 0.6376 20.51%, 0.7085 23.08%, 0.7695 25.64%, 0.8211 28.21%, 0.8639 30.77%, 0.8989 33.33%, 0.9269 35.9%, 0.9491 38.46%, 0.9662 41.03%, 0.9792 43.59%, 0.9888 46.15%, 0.9957 48.72%, 1.0005 51.28%, 1.0037 53.85%, 1.0056 56.41%, 1.0066 58.97%, 1.007 61.54%, 1.0068 64.1%, 1.0065 66.67%, 1.0059 69.23%, 1.0052 71.79%, 1.0045 74.36%, 1.0038 76.92%, 1.0032 79.49%, 1.0026 82.05%, 1.0021 84.62%, 1.0017 87.18%, 1.0013 89.74%, 1.001 92.31%, 1.0008 94.87%, 1)';
+  // Shrink the narrow layout's tab bar to Likes in the corner, or restore it.
+  const setXBarCollapsed = (bar, collapsed) => {
+    if (bar.hasAttribute('data-ta-collapsed') === collapsed) return;
+    bar.toggleAttribute('data-ta-collapsed', collapsed);
+    for (const tab of bar.querySelectorAll(':scope > div:not([data-ta-tab])')) tab.inert = collapsed;
+  };
 
   const setAttr = (el, name, value) => {
     if (el && el.getAttribute(name) !== value) el.setAttribute(name, value);
@@ -1010,7 +1026,7 @@
       name: 'mobile-nav',
       css: `
         [data-testid="BottomBar"] :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')}),
-        ${XBAR} > div:has(> :is(${MOBILE_MOVED.map(({ href }) => `a[href="${href}"]`).join(', ')})) {
+        ${MOBILE_MOVED.map(({ icon }) => XBAR_TAB(icon)).join(',\n        ')} {
           display: none !important;
         }`,
       run() {
@@ -1032,15 +1048,19 @@
             onPlainClick(a, () => spaNavigate(href));
             return a;
           };
-          const moved = MOBILE_MOVED.flatMap(({ key, href }) => {
-            const tab = document.querySelector(`${XBAR} a[href="${href}"]`);
+          const moved = MOBILE_MOVED.flatMap(({ key, href, icon }) => {
+            const tab = document.querySelector(XBAR_TAB(icon))?.firstElementChild;
             if (!tab) return [];
             const label = tab.getAttribute('aria-label')?.trim() || key;
             const svg = tab.querySelector('svg[data-icon]');
             return [
               drawerLink(key, href, label, (a) => {
-                const icons = a.querySelectorAll('svg[data-icon]');
-                icons.forEach((icon, i) => (i ? icon.remove() : svg && icon.replaceWith(svg.cloneNode(true))));
+                // The tab's icon drawn in the drawer item's own svg, which
+                // carries the drawer's sizing.
+                const own = a.querySelector('svg');
+                if (!own || !svg) return;
+                own.setAttribute('viewBox', svg.getAttribute('viewBox'));
+                own.replaceChildren(...[...svg.childNodes].map((n) => n.cloneNode(true)));
               }),
             ];
           });
@@ -1096,26 +1116,107 @@
         [data-testid="BottomBar"] nav > a[href="/notifications"] { order: 2; }
         [data-testid="BottomBar"] nav > a[data-testid="ta-tab-likes"] { order: 3; }
         [data-testid="BottomBar"] nav > a[href="/explore"] { order: 4; }
-        ${XBAR} > div:has(> a[href="/home"]) { order: 1; }
-        ${XBAR} > div:has(> a[href="/notifications"]) { order: 2; }
+        ${XBAR_TAB('icon-home')} { order: 1; }
+        ${XBAR_TAB('icon-bell')} { order: 2; }
         ${XBAR} > [data-ta-tab="likes"] { order: 3; }
-        ${XBAR} > div:has(> a[href="/explore"]) { order: 4; }`,
+        ${XBAR_TAB('icon-search')} { order: 4; }
+
+        /* The rewritten x.com's floating tab bar shrinks to its current tab
+           in the corner while scrolling down. Likes folds away with the
+           others, on x.com's spring (400ms). */
+        ${XBAR} > [data-ta-tab="likes"] {
+          transition: flex-grow 400ms ${X_SPRING}, opacity 400ms ${X_SPRING};
+        }
+        ${XBAR}:has(> div > button) > [data-ta-tab="likes"] {
+          flex-grow: 0 !important;
+          opacity: 0 !important;
+          pointer-events: none;
+        }
+        /* x.com's sliding highlight behind the current tab, sized and placed
+           for its own tabs; moved to the current one of the tabs shown. */
+        ${XBAR}[data-ta-pill] > span > span {
+          width: calc(100% / var(--ta-pill-n)) !important;
+          transform: translateX(calc(var(--ta-pill-i) * 100%)) !important;
+          transition: transform 400ms ${X_SPRING}, width 400ms ${X_SPRING};
+        }
+        /* x.com neither highlights a tab nor shrinks the bar on Likes,
+           which isn't one of its pages, so do both here. */
+        ${XBAR}[data-ta-on-likes] {
+          transition: width 400ms ${X_SPRING}, height 400ms ${X_SPRING};
+        }
+        ${XBAR}[data-ta-on-likes] > span > span {
+          opacity: 1 !important;
+          transition: transform 400ms ${X_SPRING}, width 400ms ${X_SPRING}, opacity 400ms ${X_SPRING};
+        }
+        ${XBAR}[data-ta-on-likes] > div:not([data-ta-tab]) {
+          transition: flex-grow 400ms ${X_SPRING}, opacity 400ms ${X_SPRING};
+        }
+        ${XBAR}[data-ta-collapsed] {
+          width: 48px !important;
+          height: 48px !important;
+        }
+        ${XBAR}[data-ta-collapsed] > span > span { opacity: 0 !important; }
+        ${XBAR}[data-ta-collapsed] > div:not([data-ta-tab]) {
+          flex-grow: 0 !important;
+          opacity: 0 !important;
+          pointer-events: none;
+        }`,
+      init() {
+        // On Likes, shrink the bar while scrolling down and restore it while
+        // scrolling up, as x.com does on its own pages.
+        let lastY = scrollY;
+        addEventListener(
+          'scroll',
+          () => {
+            const bar = document.querySelector(`${XBAR}[data-ta-on-likes]`);
+            if (bar && scrollY !== lastY) setXBarCollapsed(bar, scrollY > lastY && scrollY > 0);
+            lastY = scrollY;
+          },
+          { passive: true },
+        );
+      },
       run() {
         // The rewritten x.com's tab bar.
-        const xSearch = document.querySelector(`${XBAR} > div > a[href="/explore"]`);
-        if (xSearch) {
-          const wrap = xSearch.parentElement;
-          let tab = wrap.parentElement.querySelector(':scope > [data-ta-tab="likes"]');
+        const wrap = document.querySelector(XBAR_TAB('icon-search'));
+        if (wrap) {
+          const bar = wrap.parentElement;
+          let tab = bar.querySelector(':scope > [data-ta-tab="likes"]');
+          // Built from Search while it's a link, not a shrunken bar's button.
+          if (!tab && !wrap.querySelector(':scope > a')) return;
           if (!tab) {
             tab = wrap.cloneNode(true);
             tab.dataset.taTab = 'likes';
             const a = tab.querySelector('a');
             a.setAttribute('href', '/i/history/likes');
             a.setAttribute('aria-label', learnedLabel('likes', 'Likes'));
-            onPlainClick(a, () => spaNavigate('/i/history/likes'));
+            // Tapping the shrunken bar opens it back up, as x.com's does.
+            onPlainClick(a, () =>
+              bar.hasAttribute('data-ta-collapsed') ? setXBarCollapsed(bar, false) : spaNavigate('/i/history/likes'),
+            );
             wrap.after(tab);
           }
           const onLikes = location.pathname === '/i/history/likes';
+          if (onLikes) setAttr(bar, 'data-ta-on-likes', '');
+          else {
+            bar.removeAttribute('data-ta-on-likes');
+            setXBarCollapsed(bar, false);
+          }
+          // While x.com has shrunk the bar to its current tab (its tabs turn
+          // into buttons that open it back up), keep Likes out of reach.
+          tab.inert = !!bar.querySelector(':scope > div > button');
+          // Place the highlight on the current tab among those shown.
+          const shown = [...bar.children]
+            .filter((el) => el.tagName === 'DIV' && getComputedStyle(el).display !== 'none')
+            .map((el, i) => ({ el, i, order: Number(getComputedStyle(el).order) || 0 }))
+            .sort((x, y) => x.order - y.order || x.i - y.i)
+            .map(({ el }) => el);
+          const current = onLikes ? tab : shown.find((el) => el.querySelector(':scope > a[aria-current="page"]'));
+          if (current) {
+            const rtl = getComputedStyle(bar).direction === 'rtl';
+            bar.style.setProperty('--ta-pill-n', String(shown.length));
+            bar.style.setProperty('--ta-pill-i', String(shown.indexOf(current) * (rtl ? -1 : 1)));
+            setAttr(bar, 'data-ta-pill', '');
+          }
           const a = tab.querySelector('a');
           setXNavActive(a, onLikes);
           const icons = a.querySelectorAll('svg[data-icon], svg[data-ta-icon]');
@@ -1152,6 +1253,7 @@
         :is([data-testid="Dropdown"], ${MOBILE_DRAWER}) div:has(> :is(${HIDDEN_MENU_LINKS})),
         ${XNAV} > :is(${HIDDEN_MENU_LINKS}),
         ${XBAR} > div:has(> :is(${HIDDEN_MENU_LINKS})),
+        ${XBAR_TAB('icon-logo-grok')},
         ${XDRAWER} nav > :is(${HIDDEN_MENU_LINKS}),
         [data-slot="xds-menu-content"] div:has(> :is(${HIDDEN_MENU_LINKS})),
         header[data-page-header] a[href^="/i/premium"] {
